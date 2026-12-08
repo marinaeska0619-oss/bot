@@ -1,0 +1,1747 @@
+// ==UserScript==
+// @name         Учи.ру — адаптивный решатель карточек
+// @namespace    https://arena.ai/uchi-bot
+// @version      1.0.0
+// @description  Читает карточки на Учи.ру, решает (математика, дроби, уравнения, проценты, задачи) и отмечает ответ. Есть безопасный режим, подсказки и статистика.
+// @author       you
+// @homepageURL  https://github.com/marinaeska0619-oss/bot
+// @match        *://uchi.ru/*
+// @match        *://*.uchi.ru/*
+// @run-at       document-idle
+// @grant        none
+// @noframes
+// ==/UserScript==
+/* Сгенерировано 2026-12-08 — правьте src/ и запускайте npm run build */
+(function () {
+'use strict';
+/* ==== src/core/rational.js ==== */
+/**
+ * Точная арифметика: рациональные числа на BigInt (без ошибок плавающей точки).
+ * Формат значения — "a/b" (b > 0, сокращено), либо "a" если b === 1.
+ */
+
+const gcd = (a, b) => {
+  a = a < 0n ? -a : a;
+  b = b < 0n ? -b : b;
+  while (b) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
+  return a || 1n;
+};
+class Q {
+  constructor(n, d = 1n) {
+    if (d === 0n) throw new Error('Деление на ноль');
+    if (d < 0n) {
+      n = -n;
+      d = -d;
+    }
+    const g = gcd(n, d);
+    this.n = n / g;
+    this.d = d / g;
+  }
+
+  static from(v) {
+    if (v instanceof Q) return v;
+    if (typeof v === 'bigint') return new Q(v);
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) throw new Error('Не число: ' + v);
+      if (Number.isInteger(v)) return new Q(BigInt(v));
+      // Переводим десятичную запись в точную дробь
+      return Q.parse(String(v));
+    }
+    return Q.parse(String(v).trim());
+  }
+
+  /** Принимает "3", "-2/5", "1,5", "1.25", "  -  7/8 " */
+  static parse(s) {
+    if (s instanceof Q) return s;
+    let t = String(s).trim().replace(/\s+/g, '').replace(/,/g, '.');
+    if (!t) throw new Error('Пустое число');
+    if (t === '-' || t === '.') throw new Error('Некорректное число: ' + s);
+    const neg = t.startsWith('-');
+    if (neg) t = t.slice(1);
+    let n;
+    let d;
+    if (t.includes('/')) {
+      const [a, b] = t.split('/');
+      if (!/^\d+$/.test(a || '') || !/^\d+$/.test(b || '')) throw new Error('Некорректная дробь: ' + s);
+      n = BigInt(a);
+      d = BigInt(b);
+    } else if (t.includes('.')) {
+      const [a, b] = t.split('.');
+      const ip = a || '0';
+      const fp = b || '';
+      if (!/^\d+$/.test(ip) || !/^\d*$/.test(fp)) throw new Error('Некорректное число: ' + s);
+      n = BigInt(ip + fp);
+      d = 10n ** BigInt(fp.length);
+    } else {
+      if (!/^\d+$/.test(t)) throw new Error('Некорректное число: ' + s);
+      n = BigInt(t);
+      d = 1n;
+    }
+    return new Q(neg ? -n : n, d);
+  }
+
+  add(o) {
+    o = Q.from(o);
+    return new Q(this.n * o.d + o.n * this.d, this.d * o.d);
+  }
+  sub(o) {
+    o = Q.from(o);
+    return new Q(this.n * o.d - o.n * this.d, this.d * o.d);
+  }
+  mul(o) {
+    o = Q.from(o);
+    return new Q(this.n * o.n, this.d * o.d);
+  }
+  div(o) {
+    o = Q.from(o);
+    if (o.n === 0n) throw new Error('Деление на ноль');
+    return new Q(this.n * o.d, this.d * o.n);
+  }
+  neg() {
+    return new Q(-this.n, this.d);
+  }
+  abs() {
+    return this.n < 0n ? this.neg() : this;
+  }
+  cmp(o) {
+    o = Q.from(o);
+    const l = this.n * o.d;
+    const r = o.n * this.d;
+    return l === r ? 0 : l < r ? -1 : 1;
+  }
+  eq(o) {
+    try {
+      return this.cmp(o) === 0;
+    } catch {
+      return false;
+    }
+  }
+  isInt() {
+    return this.d === 1n;
+  }
+  isZero() {
+    return this.n === 0n;
+  }
+  isNeg() {
+    return this.n < 0n;
+  }
+
+  floor() {
+    const q = this.n / this.d;
+    const r = this.n % this.d;
+    return new Q(r < 0n ? q - 1n : q);
+  }
+
+  /** Десятичная запись (если делится нацело на 10^k) либо "a/b" */
+  toString() {
+    if (this.d === 1n) return this.n.toString();
+    // конечная десятичная?
+    let d = this.d;
+    let twos = 0;
+    let fives = 0;
+    while (d % 2n === 0n) {
+      d /= 2n;
+      twos++;
+    }
+    while (d % 5n === 0n) {
+      d /= 5n;
+      fives++;
+    }
+    if (d === 1n) {
+      const len = Math.max(twos, fives);
+      const scaled = (this.n * 10n ** BigInt(len)) / this.d;
+      const s = scaled.toString().padStart(len + 1, '0');
+      const ip = s.slice(0, s.length - len);
+      let fp = s.slice(s.length - len).replace(/0+$/, '');
+      return fp ? ip + '.' + fp : ip;
+    }
+    return `${this.n}/${this.d}`;
+  }
+
+  toNumber() {
+    return Number(this.n) / Number(this.d);
+  }
+}
+const q = (v) => Q.from(v);
+
+/* ==== src/core/expr.js ==== */
+/**
+ * Парсер и вычислитель арифметических выражений.
+ * Поддержка: + - * / : × ÷ ^ ( ), дроби "3/4", десятичные "1,5", скобки,
+ * унарный минус, неявное умножение (2(3+4), 2x — но x не поддерживается).
+ * Сравнения: "=", "==", "<", ">", "≤", "≥", "≤" и вербальные "больше/меньше".
+ */
+
+const TOKEN = /\s*(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|[+\-*/:^×÷().,]|<=|>=|==|=|<|>|≤|≥|[a-zа-я])/gi;
+
+function tokenize(src) {
+  const t = src.replace(/[−–—]/g, '-').replace(/[·⋅]/g, '*').replace(/[хХ](?=\s*[\d(])/g, '*');
+  const out = [];
+  let i = 0;
+  while (i < t.length) {
+    if (/\s/.test(t[i])) {
+      i++;
+      continue;
+    }
+    TOKEN.lastIndex = i;
+    const m = TOKEN.exec(t);
+    if (!m) {
+      // мусор — пропускаем символ, кроме букв (они переводятся в *)
+      i++;
+      continue;
+    }
+    out.push(m[1]);
+    i = TOKEN.lastIndex;
+  }
+  return out;
+}
+
+class Parser {
+  constructor(tokens) {
+    this.t = tokens;
+    this.i = 0;
+  }
+  peek() {
+    return this.t[this.i];
+  }
+  next() {
+    return this.t[this.i++];
+  }
+  expect(tok) {
+    const v = this.next();
+    if (v !== tok) throw new Error(`Ожидалось "${tok}", получено "${v}"`);
+    return v;
+  }
+
+  parse() {
+    const v = this.expr();
+    if (this.i < this.t.length) throw new Error('Лишние символы: ' + this.t.slice(this.i).join(' '));
+    return v;
+  }
+
+  expr() {
+    let v = this.term();
+    while (this.peek() === '+' || this.peek() === '-') {
+      const op = this.next();
+      const r = this.term();
+      v = op === '+' ? v.add(r) : v.sub(r);
+    }
+    return v;
+  }
+
+  term() {
+    let v = this.power();
+    for (;;) {
+      const p = this.peek();
+      if (p === '*' || p === ':' || p === '/' || p === '×' || p === '÷') {
+        this.next();
+        const r = this.power();
+        v = p === ':' || p === '/' || p === '÷' ? v.div(r) : v.mul(r);
+      } else if (p === '(' || (p !== undefined && /^[\d.]/.test(p) && !this.isImplicitAllowed())) {
+        // неявное умножение: 2(3+4)
+        const r = this.power();
+        v = v.mul(r);
+      } else break;
+    }
+    return v;
+  }
+
+  isImplicitAllowed() {
+    return false;
+  }
+
+  power() {
+    const base = this.unary();
+    if (this.peek() === '^') {
+      this.next();
+      const exp = this.power();
+      if (!exp.isInt()) throw new Error('Дробная степень не поддерживается');
+      const e = Number(exp.n);
+      if (Math.abs(e) > 64) throw new Error('Слишком большая степень');
+      let out = new Q(1n);
+      for (let k = 0; k < Math.abs(e); k++) out = out.mul(base);
+      return e < 0 ? new Q(1n).div(out) : out;
+    }
+    return base;
+  }
+
+  unary() {
+    const p = this.peek();
+    if (p === '-') {
+      this.next();
+      return this.unary().neg();
+    }
+    if (p === '+') {
+      this.next();
+      return this.unary();
+    }
+    return this.atom();
+  }
+
+  atom() {
+    const tok = this.next();
+    if (tok === undefined) throw new Error('Неожиданный конец выражения');
+    if (tok === '(') {
+      const v = this.expr();
+      this.expect(')');
+      return v;
+    }
+    if (/^\d/.test(tok)) {
+      const clean = tok.replace(/\s+/g, '');
+      return Q.parse(clean.replace(/\//, '/'));
+    }
+    throw new Error('Неожиданный символ: ' + tok);
+  }
+}
+
+/** Вычислить выражение, вернуть Q */
+function evaluate(src) {
+  const tokens = tokenize(String(src));
+  if (!tokens.length) throw new Error('Пустое выражение');
+  return new Parser(tokens).parse();
+}
+
+/** Найти оператор сравнения верхнего уровня */
+function splitComparison(src) {
+  const s = String(src).replace(/[−–—]/g, '-');
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (depth === 0) {
+      for (const op of ['<=', '>=', '==', '≤', '≥', '=', '<', '>']) {
+        if (s.startsWith(op, i)) {
+          return [s.slice(0, i), op, s.slice(i + op.length)];
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Решить "выражение со сравнением": "12+8 = 19", "3/4 > 1/2", "5+5=10".
+ * Возвращает { ok, left, right, op }.
+ */
+function checkComparison(src) {
+  const parts = splitComparison(src);
+  if (!parts) {
+    const v = evaluate(src);
+    return { ok: true, left: v, right: v, op: '=' };
+  }
+  const [l, op, r] = parts;
+  const left = evaluate(l);
+  const right = evaluate(r);
+  let ok;
+  switch (op) {
+    case '=':
+    case '==':
+      ok = left.eq(right);
+      break;
+    case '<':
+    case '≤':
+      ok = left.cmp(right) < 0 || (op === '≤' && left.eq(right));
+      break;
+    case '>':
+    case '≥':
+      ok = left.cmp(right) > 0 || (op === '≥' && left.eq(right));
+      break;
+    default:
+      ok = false;
+  }
+  return { ok, left, right, op };
+}
+
+/* ==== src/core/solver.js ==== */
+/**
+ * Решатель заданий начальной/средней школы (математика + часть русского).
+ * Каждое правило получает нормализованный текст и возвращает
+ * { answer, alt: [], kind, confidence, explain } либо null.
+ */
+
+
+/* ------------------------------------------------------------------ */
+/* Нормализация                                                        */
+/* ------------------------------------------------------------------ */
+function norm(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/(?<![a-zа-я])х(?![a-zа-я])/g, 'x')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[−–—]/g, '-')
+    .replace(/[×·⋅]/g, '*')
+    .replace(/[÷]/g, ':')
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** "1 1/2" -> "3/2", "2,5" -> "2.5" */
+function parseNumberish(src) {
+  const s = String(src).trim().replace(/\u00a0/g, ' ');
+  const mixed = /^(-?)(\d+)\s+(\d+)\s*\/\s*(\d+)$/.exec(s);
+  if (mixed) {
+    const whole = Q.parse(mixed[2]).mul(new Q(mixed[1] ? -1n : 1n));
+    const frac = Q.parse(`${mixed[3]}/${mixed[4]}`);
+    return whole.add(whole.isNeg() ? frac.neg() : frac);
+  }
+  return Q.parse(s);
+}
+
+/** Форматирование ответа в «школьном» виде */
+function fmt(v, { asDecimal = true } = {}) {
+  const q = Q.from(v);
+  if (q.isInt()) return q.toString();
+  if (asDecimal) {
+    const s = q.toString();
+    if (!s.includes('/')) return s;
+  }
+  return q.toString();
+}
+
+/* ------------------------------------------------------------------ */
+/* Линейные уравнения: ax + b = cx + d                                 */
+/* ------------------------------------------------------------------ */
+
+const VAR_RE = /[a-zа-я]/i;
+
+function linearize(src) {
+  // «3x» -> «3 * x»; «x(2+1)» -> «x * (2+1)»
+  const s = String(src)
+    .replace(/(\d)\s*([a-zа-я])/gi, '$1*$2')
+    .replace(/([a-zа-я])\s*\(/gi, '$1*(')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const tokens = tokenize(s);
+  let i = 0;
+  const peek = () => tokens[i];
+  const next = () => tokens[i++];
+
+  /** Узел: coef·x + konst */
+  const node = (coef, konst) => ({ coef: Q.from(coef), konst: Q.from(konst) });
+  const num = (v) => node(0n, v);
+  const varX = () => node(1n, 0n);
+
+  const add = (a, b, sign = 1n) =>
+    node(a.coef.add(b.coef.mul(new Q(sign))), a.konst.add(b.konst.mul(new Q(sign))));
+
+  const multiply = (a, b) => {
+    const aVar = !a.coef.isZero();
+    const bVar = !b.coef.isZero();
+    if (aVar && bVar) throw new Error('Нелинейное уравнение');
+    if (!aVar && !bVar) return num(a.konst.mul(b.konst));
+    if (aVar) return node(a.coef.mul(b.konst), a.konst.mul(b.konst));
+    return node(b.coef.mul(a.konst), b.konst.mul(a.konst));
+  };
+
+  function atom() {
+    const t = next();
+    if (t === undefined) throw new Error('Неожиданный конец уравнения');
+    if (t === '(') {
+      const v = expr();
+      if (next() !== ')') throw new Error('Нет закрывающей скобки');
+      return v;
+    }
+    if (t === '-') {
+      const v = unary();
+      return node(v.coef.neg(), v.konst.neg());
+    }
+    if (t === '+') return unary();
+    if (/^\d/.test(t)) return num(Q.parse(t.replace(/\s+/g, '')));
+    if (VAR_RE.test(t)) return varX();
+    throw new Error('Непонятный символ ' + t);
+  }
+
+  function unary() {
+    return atom();
+  }
+
+  function power() {
+    const base = unary();
+    if (peek() === '^') throw new Error('Степень в уравнении не поддерживается');
+    return base;
+  }
+
+  function term() {
+    let v = power();
+    for (;;) {
+      const p = peek();
+      if (p === '*' || p === ':' || p === '/' || p === '×' || p === '÷') {
+        next();
+        const r = power();
+        if (p === ':' || p === '/' || p === '÷') {
+          if (!r.coef.isZero()) throw new Error('Переменная в знаменателе');
+          v = node(v.coef.div(r.konst), v.konst.div(r.konst));
+        } else v = multiply(v, r);
+      } else if (p === '(') {
+        v = multiply(v, power());
+      } else break;
+    }
+    return v;
+  }
+
+  function expr() {
+    let v = term();
+    for (;;) {
+      const p = peek();
+      if (p === '+' || p === '-') {
+        next();
+        v = add(v, term(), p === '+' ? 1n : -1n);
+      } else break;
+    }
+    return v;
+  }
+
+  const v = expr();
+  if (i !== tokens.length) throw new Error('Лишние символы');
+  return { a: v.coef, b: v.konst };
+}
+
+
+/** Буквенные обозначения (икс и т.п.) в тексте */
+function findVariables(text) {
+  const m = [...String(text).matchAll(/(?<![a-zа-я])([a-zа-я])(?![a-zа-я])/gi)];
+  const set = new Set(m.map((x) => x[1].toLowerCase()));
+  // буквы-единицы измерения не считаем переменной
+  ['м', 'г', 'с', 'л', 'т', 'д', 'ч', 'а', 'в', 'и', 'к', 'н', 'о', 'п', 'р', 'у', 'я', 'е'].forEach((u) => set.delete(u));
+  return [...set];
+}
+
+/**
+ * Найти знак «=» и вернуть { l, r } так, чтобы слева осталась только
+ * математическая часть (префикс «реши уравнение:» отрезается).
+ */
+function splitTopLevelEq(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (c === '=' && depth === 0) {
+      if (text[i + 1] === '=') continue;
+      const left = cleanMath(text.slice(0, i));
+      const right = cleanMath(text.slice(i + 1));
+      return { l: left, r: right };
+    }
+  }
+  return null;
+}
+
+/**
+ * Оставить в куске только математическую часть:
+ * «реши уравнение: 3x+5» -> «3x+5», «20 (проверь себя)» -> «20».
+ */
+function cleanMath(src) {
+  let s = String(src);
+  // отрезаем всё до последнего двоеточия («найди х: 7х») — это префикс задания
+  const colon = Math.max(s.lastIndexOf(':'), s.lastIndexOf('：'));
+  if (colon !== -1 && colon < s.length - 1) s = s.slice(colon + 1);
+  // словесная шапка
+  s = s.replace(/^\s*(?:[а-яё]{2,}[а-яё]*\s*[:：,.]?\s*)+/i, '');
+  // словесный хвост — от первого слова из 2+ букв
+  s = s.replace(/\s*[а-яё]{2,}[а-яё]*[\s\S]*$/i, ' ');
+  s = s.replace(/[^0-9a-zа-я+\-*/:().,^\s]/gi, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* Правила                                                             */
+/* ------------------------------------------------------------------ */
+
+const rules = [];
+
+function rule(name, test, run) {
+  rules.push({ name, test, run });
+}
+
+/* --- 1. Уравнение --- */
+rule(
+  'equation',
+  (t) => (/уравнени|реши\s+уравнение|найди\s+(?:х|корень)/.test(t) || /=/.test(t)) && /(?<![a-zа-я])[a-zа-я](?![a-zа-я])/i.test(t),
+  (t) => {
+    const eq = splitTopLevelEq(t);
+    if (!eq) return null;
+    const vars = findVariables(eq.l + ' ' + eq.r);
+    if (vars.length === 0) {
+      // это не уравнение, а проверка равенства — обработает arithmetic
+      return null;
+    }
+    if (vars.length > 1) return null;
+    const L = linearize(eq.l);
+    const R = linearize(eq.r);
+    let a = L.a.sub(R.a);
+    let b = L.b.sub(R.b);
+    if (a.isZero()) {
+      return { answer: b.isZero() ? 'любое число' : 'нет решений', kind: 'equation', confidence: 0.9, explain: 'a = 0' };
+    }
+    const x = b.neg().div(a);
+    return {
+      answer: fmt(x),
+      alt: [x.toString()],
+      kind: 'equation',
+      confidence: 0.97,
+      explain: `${a}·x + ${b} = 0`,
+    };
+  },
+);
+
+/* --- 2. Округление --- */
+rule('round', (t) => /округл/.test(t), (t) => {
+  const num = t.match(/-?\d+(?:[.,]\d+)?/);
+  if (!num) return null;
+  const v = Q.parse(num[0]);
+  const half = new Q(1n, 2n);
+
+  const roundTo = (value, digits) => {
+    const mul = new Q(10n ** BigInt(digits));
+    const scaled = value.mul(mul);
+    const fl = scaled.floor();
+    const frac = scaled.sub(fl);
+    const r = frac.cmp(half) >= 0 ? fl.add(new Q(1n)) : fl;
+    return r.div(mul);
+  };
+
+  let digits = null;
+  if (/десят/.test(t)) digits = 1;
+  else if (/сот/.test(t)) digits = 2;
+  else if (/тысячн/.test(t)) digits = 3;
+  else if (/цел/.test(t)) digits = 0;
+
+  if (digits === null) return null;
+  const out = roundTo(v, digits);
+  return {
+    answer: out.toString(),
+    alt: [out.toString().replace('.', ',')],
+    kind: 'round',
+    confidence: 0.93,
+    explain: `до ${digits} знаков`,
+  };
+});
+
+/* --- 3. Проценты --- */
+rule('percent', (t) => /%|процент/.test(t), (t) => {
+  const nums = [...t.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((m) => m[1]);
+  if (!nums.length) return null;
+  // «найди 20% от 150»
+  const from = /(\d+(?:[.,]\d+)?)\s*%\s*(?:от|числа|от числа)\s*(\d+(?:[.,]\d+)?)/.exec(t);
+  if (from) {
+    const p = Q.parse(from[1]);
+    const v = Q.parse(from[2]);
+    return { answer: fmt(v.mul(p).div(100)), kind: 'percent', confidence: 0.95, explain: `${p}% от ${v}` };
+  }
+  // «сколько процентов составляет 30 от 150»
+  const cmp = /сколько\s+процент[а-я]*\s+составля[а-я]*\s+(\d+(?:[.,]\d+)?)\s+от\s+(\d+(?:[.,]\d+)?)/.exec(t);
+  if (cmp) {
+    const a = Q.parse(cmp[1]);
+    const b = Q.parse(cmp[2]);
+    return { answer: fmt(a.div(b).mul(100)) + '%', alt: [fmt(a.div(b).mul(100))], kind: 'percent', confidence: 0.95 };
+  }
+  // «увеличь 200 на 15%»
+  const inc = /(?:увеличь|уменьши|увеличить|уменьшить)\s+(\d+(?:[.,]\d+)?)\s+на\s+(\d+(?:[.,]\d+)?)\s*%/.exec(t);
+  if (inc) {
+    const v = Q.parse(inc[1]);
+    const p = Q.parse(inc[2]);
+    const delta = v.mul(p).div(100);
+    const sign = /увел/.test(inc[0]) ? 1n : -1n;
+    return { answer: fmt(v.add(delta.mul(new Q(sign)))), kind: 'percent', confidence: 0.93 };
+  }
+  return null;
+});
+
+/* --- 4. Перевод единиц --- */
+const LEN = { мм: 1n, см: 10n, дм: 100n, м: 1000n, км: 1000000n };
+const MASS = { г: 1n, кг: 1000n, ц: 100000n, т: 1000000n };
+const TIME = { с: 1n, мин: 60n, ч: 3600n, сут: 86400n };
+// «м» в русском тексте — это ещё и местоимение, поэтому берём слово сразу после числа
+const UNIT_RE = /(\d+(?:[.,]\d+)?)\s*([а-яё]+)/g;
+// число, за которым НЕ идёт буква (иначе «3,5» превратится в «3» и «5»)
+const NUM_RE = /(?<![\d.,])\d+(?:[.,]\d+)?(?![\d.,])/;
+
+const unitGroup = (u) => {
+  const s = String(u || '');
+  if (s in LEN) return 'len';
+  if (s in MASS) return 'mass';
+  if (s in TIME) return 'time';
+  return null;
+};
+
+/** Слово после числа -> каноническая единица («сантиметры» -> «см»), иначе null */
+const normalUnitWord = (word) => {
+  const s = String(word || '').toLowerCase();
+  const patterns = [
+    ['км', /^километр/], ['км', /^км$/],
+    ['мм', /^миллиметр/], ['мм', /^мм$/],
+    ['см', /^сантиметр/], ['см', /^см$/],
+    ['дм', /^дециметр/], ['дм', /^дм$/],
+    ['м', /^метр/], ['м', /^м$/],
+    ['кг', /^килограмм/], ['кг', /^кг$/],
+    ['г', /^грамм/], ['г', /^г$/],
+    ['ц', /^центнер/], ['ц', /^ц$/],
+    ['т', /^тонн/], ['т', /^т$/],
+    ['мин', /^минут/], ['мин', /^мин$/],
+    ['ч', /^час/], ['ч', /^ч$/],
+    ['с', /^секунд/], ['с', /^с$/],
+    ['сут', /^сут/],
+  ];
+  for (const [unit, re] of patterns) if (re.test(s)) return unit;
+  return null;
+};
+
+rule('units', (t) => /\d/.test(t) && (/перевед|вырази|сколько/.test(t) || /\d\s*[а-яё]+\s+в\s+[а-яё]+/.test(t)), (t) => {
+  // 1. число + единица измерения сразу после него = «что дано»
+  const given = t.match(/(\d+(?:[.,]\d+)?)\s*([а-яё]+)/);
+  if (!given) return null;
+  given.index = given.index ?? 0;
+  const srcUnit = normalUnitWord(given[2]);
+  if (!srcUnit) return null;
+  const group = unitGroup(srcUnit);
+  if (!group) return null;
+
+  // 2. ищем «во что перевести» — другая единица той же группы в тексте
+  const words = [...t.matchAll(/[а-яё]+/g)].map((m) => ({ word: m[0], index: m.index }));
+  let dstUnit = null;
+  for (const { word, index } of words) {
+    // пропускаем само «данное» слово (например «ч» из «3 ч»)
+    if (word === String(given[2])) continue;
+    const unit = normalUnitWord(word);
+    if (!unit || unit === srcUnit) continue;
+    if (unitGroup(unit) !== group) continue;
+    dstUnit = unit;
+    break;
+  }
+  if (!dstUnit) return null;
+
+  const table = group === 'len' ? LEN : group === 'mass' ? MASS : TIME;
+  if (!table[srcUnit] || !table[dstUnit]) return null;
+
+  const value = Q.parse(String(given[1]).match(NUM_RE)[0]);
+  const out = value.mul(new Q(table[srcUnit])).div(new Q(table[dstUnit]));
+  return {
+    answer: fmt(out),
+    alt: [fmt(out).replace('.', ',')],
+    kind: 'units',
+    confidence: 0.9,
+    explain: `${given[1]} ${srcUnit} → ${dstUnit}`,
+  };
+});
+
+/* --- 5. Делимость / НОД / НОК --- */
+rule('gcd_lcm', (t) => /(нод|нок|наибольш[а-я]+ общ|наименьш[а-я]+ общ)/.test(t), (t) => {
+  const nums = [...t.matchAll(/(?<![\d/])(\d{1,9})(?![\d/])/g)].map((m) => BigInt(m[1]));
+  if (nums.length < 2) return null;
+  const g = (x, y) => (y ? g(y, x % y) : x);
+  let d = nums[0];
+  let l = nums[0];
+  for (let i = 1; i < nums.length; i++) {
+    d = g(d, nums[i]);
+    l = (l * nums[i]) / g(l, nums[i]);
+  }
+  const wantLcm = /нок|наименьшее\s+общее/.test(t);
+  return { answer: (wantLcm ? l : d).toString(), kind: 'gcd_lcm', confidence: 0.95 };
+});
+
+rule('divisors', (t) => /(делит|кратн|прост[оы]|составн)/.test(t) && /(ли|\?|сколько)/.test(' ' + t), (t) => {
+  const nums = [...t.matchAll(/(?<![\d/])(\d{1,7})(?![\d/])/g)].map((m) => Number(m[1]));
+  if (!nums.length) return null;
+  const N = nums[0];
+  if (!Number.isFinite(N) || N < 0) return null;
+
+  // «делится ли 91 на 7»
+  const byN = /(?:на|числ[уо])\s+(\d+)/.exec(t);
+  if ((/делит/.test(t) || /кратн/.test(t)) && byN) {
+    const d = Number(byN[1]);
+    if (!d) return null;
+    const yes = N % d === 0;
+    return {
+      answer: yes ? 'да' : 'нет',
+      alt: yes ? ['верно', 'делится'] : ['неверно', 'не делится'],
+      kind: 'multiples',
+      confidence: 0.92,
+      explain: `${N} mod ${d} = ${N % d}`,
+    };
+  }
+
+  if (/простое|составное/.test(t)) {
+    const isPrime = N > 1 && (() => {
+      for (let d = 2; d * d <= N; d++) if (N % d === 0) return false;
+      return true;
+    })();
+    const want = /составное/.test(t) ? !isPrime : isPrime;
+    return { answer: want ? 'да' : 'нет', alt: want ? ['верно'] : ['неверно'], kind: 'primes', confidence: 0.9 };
+  }
+  if (/делител/.test(t) && /сколько/.test(t)) {
+    let c = 0;
+    for (let d = 1; d * d <= N; d++) {
+      if (N % d === 0) c += d * d === N ? 1 : 2;
+    }
+    return { answer: String(c), kind: 'divisors', confidence: 0.9 };
+  }
+  return null;
+});
+
+/* --- 6. Текстовые задачи: скорость/время/расстояние --- */
+rule('speed', (t) => /(скорост|v\s*=|расстоян|путь|проехал|прошёл|прошел|проплыл)/.test(t) && /\d/.test(t), (t) => {
+  const nums = [...t.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((m) => Q.parse(m[1]));
+  if (nums.length < 2) return null;
+  const kmh = /(км\/ч|км в час)/.test(t);
+  const askSpeed = /(найди|какова|какая|определи|чему равна)\s+(?:его\s+)?скорост|скорость\s+\?|скорость$/.test(t);
+  const askTime = /(за\s+сколько|сколько\s+времени|найди\s+время|время\s+\?)/.test(t);
+  const askDist = /(какое\s+расстоян|найди\s+расстоян|сколько\s+километров|какой\s+путь|какое\s+расстояние|расстояние\s+\?|путь\s+\?)/.test(t);
+  if (askSpeed) return { answer: fmt(nums[0].div(nums[1])), kind: 'speed', confidence: 0.75, explain: 'v = S / t' };
+  if (askTime) return { answer: fmt(nums[0].div(nums[1])), alt: [fmt(nums[0].div(nums[1])).replace('.', ',')], kind: 'speed', confidence: 0.75, explain: 't = S / v' };
+  if (askDist) return { answer: fmt(nums[0].mul(nums[1])), kind: 'speed', confidence: 0.75, explain: 'S = v · t' };
+  return null;
+});
+
+/* --- 7. Цена/количество/стоимость --- */
+rule('price', (t) => /(стоимость|стоят|цена|руб|копе|заплатил|купил)/.test(t) && /\d/.test(t), (t) => {
+  const nums = [...t.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((m) => Q.parse(m[1]));
+  if (nums.length < 2) return null;
+  const askTotal = /(сколько\s+(?:стоят|заплатил|стоит|денег)|общая\s+стоимость|стоимость\s+\?)/.test(t);
+  const askPrice = /(какова\s+цена|цена\s+одного|сколько\s+стоит\s+один)/.test(t);
+  const askQty = /(сколько\s+(?:штук|предметов|тетрадей|книг|карандашей|кг|килограмм))/.test(t);
+  if (askTotal) return { answer: fmt(nums[0].mul(nums[1])), kind: 'price', confidence: 0.7, explain: 'C = a · n' };
+  if (askPrice) return { answer: fmt(nums[0].div(nums[1])), kind: 'price', confidence: 0.7, explain: 'a = C / n' };
+  if (askQty) return { answer: fmt(nums[0].div(nums[1])), kind: 'price', confidence: 0.7, explain: 'n = C / a' };
+  return null;
+});
+
+/* --- 8. Периметр и площадь --- */
+rule('geometry', (t) => /(периметр|площад)/.test(t) && /\d/.test(t), (t) => {
+  const nums = [...t.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((m) => Q.parse(m[1]));
+  if (!nums.length) return null;
+  const square = /квадрат/.test(t);
+  const perimeter = /периметр/.test(t);
+  if (perimeter) {
+    if (nums.length >= 2) return { answer: fmt(nums[0].add(nums[1]).mul(2)), kind: 'geometry', confidence: 0.85, explain: 'P = 2(a+b)' };
+    return { answer: fmt(nums[0].mul(4)), kind: 'geometry', confidence: 0.85, explain: 'P = 4a' };
+  }
+  if (nums.length >= 2) return { answer: fmt(nums[0].mul(nums[1])), kind: 'geometry', confidence: 0.85, explain: 'S = ab' };
+  if (square) return { answer: fmt(nums[0].mul(nums[0])), kind: 'geometry', confidence: 0.85, explain: 'S = a²' };
+  return null;
+});
+
+/* --- 9. «в ... раз больше/меньше», «на ... больше/меньше» --- */
+rule('compare_ops', (t) => /(во сколько раз|в\s+\d+\s+раз|на\s+\d+\s+(?:больше|меньше)|больше на)/.test(t), (t) => {
+  const nums = [...t.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((m) => Q.parse(m[1]));
+  if (nums.length < 2) return null;
+  const times = /раз/.test(t);
+  const more = /(больше|увелич|дороже|длиннее|выше|тяжелее)/.test(t);
+  const howMany = /во сколько раз/.test(t);
+  if (howMany) return { answer: fmt(nums[1].div(nums[0])), kind: 'compare', confidence: 0.72 };
+  if (times) return { answer: fmt(more ? nums[0].mul(nums[1]) : nums[0].div(nums[1])), kind: 'compare', confidence: 0.78 };
+  return { answer: fmt(more ? nums[0].add(nums[1]) : nums[0].sub(nums[1])), kind: 'compare', confidence: 0.75 };
+});
+
+/* --- 10. Арифметика / сравнение (в т.ч. дроби) --- */
+rule('arithmetic', (t) => /[\d]/.test(t), (t) => {
+  // Сравнение: "что больше 2/3 или 3/5", "сравни 3/4 и 5/8"
+  const cmp = /(?:что\s+больше|что\s+меньше|сравни[а-я]*)\s*:?\s*([\d.,/\s]+?)\s*(?:или|и)\s*([\d.,/]+)/.exec(t);
+  if (cmp) {
+    try {
+      const a = parseNumberish(cmp[1].trim());
+      const b = parseNumberish(cmp[2].trim());
+      const c = a.cmp(b);
+      if (c === 0) return { answer: 'равны', alt: ['=', 'одинаково'], kind: 'compare', confidence: 0.9 };
+      return { answer: (c > 0 ? cmp[1] : cmp[2]).trim(), kind: 'compare', confidence: 0.85, explain: 'сравнение' };
+    } catch {
+      /* идём дальше */
+    }
+  }
+
+  // Оставляем только «математические» символы
+  const clean = t
+    .replace(/[^0-9+\-*/:^().,=<>≤≥\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.,;:]+/, '')
+    .replace(/^[+\-*/:^=<>≤≥\s]+/, '')
+    .replace(/[+\-*/:^=<>≤≥\s]+$/, '')
+    .trim();
+
+  // Ищем самый длинный кусок, который корректно вычисляется
+  const spans = clean.match(/[0-9().+\-*/:^=<>≤≥,\s]*[0-9)][0-9().+\-*/:^=<>≤≥,\s]*/g) || [];
+  const pieces = [];
+  for (const span of spans) {
+    // режем по «двойным пробелам» и по запятым-разделителям (2, 4, 8)
+    for (const piece of span.split(/\s{2,}/)) {
+      const p = piece.trim();
+      if (p && /\d/.test(p) && /[+\-*/:^=<>≤≥]/.test(p)) pieces.push(p);
+    }
+  }
+  pieces.sort((a, b) => b.length - a.length);
+
+  for (const piece of pieces) {
+    try {
+      const res = checkComparison(piece);
+      if (res.ok) {
+        return {
+          answer: fmt(res.left),
+          alt: [res.left.toString(), fmt(res.left).replace('.', ',')],
+          kind: 'arithmetic',
+          confidence: 0.9,
+          explain: piece,
+        };
+      }
+      if (/[=<>≤≥]/.test(piece)) {
+        return { answer: 'неверно', alt: ['нет', 'ложь'], kind: 'check', confidence: 0.8, explain: piece };
+      }
+    } catch {
+      /* кусок не подошёл */
+    }
+  }
+
+  // Отдельно: «верно ли, что 5 + 5 = 11»
+  const eqm = /=/.exec(clean);
+  if (eqm) {
+    try {
+      const res = checkComparison(clean);
+      return res.ok
+        ? { answer: fmt(res.left), kind: 'arithmetic', confidence: 0.75, explain: clean }
+        : { answer: 'неверно', alt: ['нет', 'ложь'], kind: 'check', confidence: 0.75, explain: clean };
+    } catch {
+      /* нет */
+    }
+  }
+
+  // Последнее средство: в задании ровно одно число
+  const all = clean.match(/-?\d+(?:[.,]\d+)?/g) || [];
+  if (all.length === 1) {
+    return { answer: all[0].replace(',', '.'), kind: 'number', confidence: 0.35 };
+  }
+  return null;
+});
+
+/* --- 11. Последовательности --- */
+rule('sequence', (t) => /(продолжи|закономерн|последовательн|следующ[а-я]+ число)/.test(t), (t) => {
+  const raw = (t.match(/-?\d+(?:[.,]\d+)?(?:\s*,\s*-?\d+(?:[.,]\d+)?){2,}/) || [])[0];
+  if (!raw) return null;
+  const seq = raw.split(/\s*,\s*/).map((x) => Q.parse(x));
+  if (seq.length < 3) return null;
+  const diffs = seq.slice(1).map((v, i) => v.sub(seq[i]));
+  const sameDiff = diffs.every((d) => d.eq(diffs[0]));
+  if (sameDiff) return { answer: fmt(seq[seq.length - 1].add(diffs[0])), kind: 'sequence', confidence: 0.9, explain: `шаг ${diffs[0]}` };
+  const ratios = seq.slice(1).map((v, i) => (seq[i].isZero() ? null : v.div(seq[i])));
+  if (ratios[0] && ratios.every((r) => r && r.eq(ratios[0]))) {
+    return { answer: fmt(seq[seq.length - 1].mul(ratios[0])), kind: 'sequence', confidence: 0.85, explain: `×${ratios[0]}` };
+  }
+  return null;
+});
+
+/* ------------------------------------------------------------------ */
+/* Публичное API                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Решить задание по тексту.
+ * @param {string} text — условие карточки
+ * @returns {{answer:string, alt:string[], kind:string, confidence:number, explain?:string}|null}
+ */
+function solve(text) {
+  const t = norm(text);
+  if (!t) return null;
+  for (const r of rules) {
+    let hit = false;
+    try {
+      hit = r.test(t);
+    } catch {
+      hit = false;
+    }
+    if (!hit) continue;
+    try {
+      const res = r.run(t);
+      if (res && res.answer != null) {
+        return { alt: [], ...res, rule: r.name };
+      }
+    } catch {
+      /* правило не подошло — идём дальше */
+    }
+  }
+  return null;
+}
+
+/**
+ * Выбрать правильный вариант из списка (тесты с кнопками).
+ * Сравнивает варианты с уже полученным ответом либо ищет вариант,
+ * который делает условие верным.
+ */
+function pickOption(answerObj, options) {
+  if (!options?.length) return -1;
+  const opts = options.map((o) => String(o).trim());
+
+  /** первое число в строке: «60 км/ч» -> 60, «1,5 кг» -> 1.5 */
+  const firstNumber = (s) => {
+    const m = /-?\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?/.exec(String(s).replace(/\u00a0/g, ' '));
+    if (!m) return null;
+    try {
+      return Q.parse(m[0].replace(/\s+/g, ''));
+    } catch {
+      return null;
+    }
+  };
+
+  if (!answerObj) return -1;
+  const want = [answerObj.answer, ...(answerObj.alt || [])].map((x) => norm(x));
+  const answerNum = firstNumber(answerObj.answer);
+
+  let fuzzy = -1;
+  for (let i = 0; i < opts.length; i++) {
+    const n = norm(opts[i]);
+    if (want.includes(n)) return i;
+    // «да/верно/делится» — синонимы
+    if (fuzzy === -1 && n && want.some((w) => w && (n.startsWith(w) || w.startsWith(n)))) fuzzy = i;
+    const candidate = firstNumber(opts[i]);
+    if (answerNum && candidate && candidate.eq(answerNum)) return i;
+  }
+  return fuzzy;
+}
+
+/** Проверить, является ли строка «выражением со сравнением», и вернуть валидность */
+function verify(text) {
+  try {
+    const t = norm(text);
+    if (!t) return null;
+    return checkComparison(t);
+  } catch {
+    return null;
+  }
+}
+const RULES = rules;
+
+window.__SOLVER__ = { Q, solve, pickOption, verify, norm, fmt, evaluate };
+
+
+/* global __SOLVER__ */
+
+(function () {
+  'use strict';
+
+  /* ============================================================== *
+   * 0. Окружение                                                   *
+   * ============================================================== */
+
+  const Solver = window.__SOLVER__;
+  if (!Solver) {
+    console.error('[uchi-bot] Ядро не загружено: соберите скрипт через `npm run build`.');
+    return;
+  }
+
+  const STORE_KEY = 'uchi-bot:v1';
+  const LOG_MAX = 300;
+
+  const DEFAULTS = {
+    enabled: false,          // включать только осознанно
+    dryRun: true,            // по умолчанию только подсказывает, не кликает
+    minConfidence: 0.6,      // ниже — пропускать
+    intervalMs: 900,         // период проверки страницы
+    clickDelayMs: 450,       // пауза перед кликом
+    maxAnswersPerMinute: 12, // защита от «пулемёта»
+    autoNext: true,          // нажимать «Дальше/Далее» после верного ответа
+    skipSolved: true,        // не отвечать дважды на одинаковое задание
+    log: [],
+    custom: {},              // свои пары «условие → ответ»
+    stats: { solved: 0, skipped: 0, errors: 0 },
+  };
+
+  function loadCfg() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+      return { ...JSON.parse(JSON.stringify(DEFAULTS)), ...raw, log: [] };
+    } catch {
+      return { ...JSON.parse(JSON.stringify(DEFAULTS)) };
+    }
+  }
+
+  let cfg = loadCfg();
+  let saveTimer = null;
+  function saveCfg() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      const { log, ...rest } = cfg;
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(rest));
+      } catch (e) {
+        console.warn('[uchi-bot] не удалось сохранить настройки', e);
+      }
+    }, 250);
+  }
+
+  const logBox = [];
+  function log(msg, kind = 'info') {
+    const line = { t: new Date().toLocaleTimeString('ru-RU'), msg, kind };
+    logBox.unshift(line);
+    if (logBox.length > LOG_MAX) logBox.length = LOG_MAX;
+    renderLog();
+    (kind === 'error' ? console.warn : console.log)('[uchi-bot]', msg);
+  }
+
+  /* ============================================================== *
+   * 1. DOM-утилиты                                                 *
+   * ============================================================== */
+
+  const SEL = {
+    // подкручивается под текущую вёрстку Учи.ру через панель «Селекторы»
+    task: '.task, .ex-task, [class*="task-body"], [class*="task_text"], .card, main',
+    option: 'button, [role="button"], .btn, [class*="option"], [class*="answer-item"], [class*="variant"]',
+    input: 'input[type="text"], input:not([type]), textarea, [contenteditable="true"]',
+    submit: 'button, [role="button"], .btn, [class*="submit"], [class*="check"]',
+  };
+
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el);
+    const opacity = st.opacity === '' || st.opacity == null ? 1 : Number(st.opacity);
+    return st.visibility !== 'hidden' && st.display !== 'none' && opacity > 0.05;
+  };
+
+  const textOf = (el) => {
+    if (!el) return '';
+    const raw = typeof el.innerText === 'string' && el.innerText ? el.innerText : el.textContent || '';
+    return raw.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  };
+
+  /** Текст, который принадлежит именно этому блоку, а не его потомкам-вариантам */
+  const ownTextLength = (el) => {
+    let len = 0;
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) len += node.textContent.trim().length;
+    }
+    return len;
+  };
+
+  const shortText = (el, max = 48) => {
+    const t = textOf(el);
+    return t.length > 0 && t.length <= max ? t : '';
+  };
+
+  const alive = (el) => !!el && document.contains(el);
+
+  /** Собрать видимые кнопки-варианты: группы соседних элементов с коротким текстом */
+  function collectOptions() {
+    const nodes = [...document.querySelectorAll(SEL.option)].filter(
+      (el) => isVisible(el) && shortText(el, 60) && !el.closest('.uchi-bot-panel'),
+    );
+    const groups = new Map();
+    for (const el of nodes) {
+      const parent = el.parentElement;
+      if (!parent) continue;
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push(el);
+    }
+    let best = null;
+    for (const [parent, list] of groups) {
+      const uniq = [...new Set(list)];
+      if (uniq.length < 2 || uniq.length > 8) continue;
+      const score = uniq.length + (parent.className?.toString().match(/answer|option|variant/i) ? 5 : 0);
+      if (!best || score > best.score) best = { parent, items: uniq, score };
+    }
+    return best ? best.items : [];
+  }
+
+  function collectInputs() {
+    return [...document.querySelectorAll(SEL.input)].filter(
+      (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
+    );
+  }
+
+  /**
+   * Текст задания. Логика: ищем «листовые» блоки с заданием (у которых текст
+   * в основном свой, а не в кнопках-вариантах) и выбираем самый насыщенный цифрами.
+   */
+  function collectTaskText() {
+    const sel = [
+      '[class*="task" i]', '[class*="exercise" i]', '[class*="quest" i]',
+      '[class*="card" i]', '[class*="title" i]', 'h1', 'h2', 'h3',
+    ].join(',');
+    const blocks = [...document.querySelectorAll(sel)].filter(
+      (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
+    );
+
+    const hasDigits = (el) => /\d/.test(textOf(el));
+
+    // «листовые» блоки: внутри них нет другого блока с текстом и цифрами
+    const leafy = blocks.filter(
+      (el) => !blocks.some((o) => o !== el && el.contains(o) && hasDigits(o) && textOf(o).length >= 8),
+    );
+
+    const candidates = [];
+    for (const el of leafy) {
+      const text = textOf(el);
+      if (text.length < 8 || text.length > 500) continue;
+
+      // убираем тексты кнопок-вариантов, чтобы не мешали распознаванию
+      let core = text;
+      const optionTexts = [...el.querySelectorAll('button,[role="button"],li')]
+        .filter((b) => shortText(b, 40))
+        .map(textOf)
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length);
+      for (const ot of optionTexts) core = core.split(ot).join(' ');
+      core = core.replace(/\s+/g, ' ').trim();
+
+      if (core.length < 6 || !/\d/.test(core)) continue;
+
+      const digits = (core.match(/\d/g) || []).length;
+      const score = digits * 3 - core.length / 25 + (ownTextLength(el) > 0 ? 2 : 0);
+      candidates.push({ core, score });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    if (candidates.length) return candidates[0].core;
+
+    // запасной вариант — первый листовой блок с цифрами
+    const fallback = blocks.find((el) => /\d/.test(textOf(el)) && textOf(el).length < 300);
+    return fallback ? textOf(fallback) : '';
+  }
+
+  /** Текст кнопки без стрелок и значков: «Дальше →» -> «дальше» */
+  const buttonLabel = (el) =>
+    textOf(el).toLowerCase().replace(/[^a-zа-яё0-9 ]/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  /** Найти кнопку подтверждения по тексту */
+  function findSubmitButton() {
+    const words = /^(ответить|проверить|готово|проверить ответ|ответ)$/;
+    return [...document.querySelectorAll(SEL.submit)].find(
+      (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
+    );
+  }
+
+  function findNextButton() {
+    const words = /^(далее|дальше|продолжить|next|следующее|следующая|следующий|дальше по уроку)$/;
+    return [...document.querySelectorAll(SEL.submit)].find(
+      (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
+    );
+  }
+
+  /** Ввод значения «как человек» (React/Vue слушают input-события) */
+  function setInputValue(el, value) {
+    if (el.isContentEditable) {
+      el.focus();
+      el.textContent = value;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }));
+      return;
+    }
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+  }
+
+  const clickHuman = (el) => {
+    const r = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new PointerEvent('pointerup', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.click();
+  };
+
+  /* ============================================================== *
+   * 2. Обратная связь: верно/неверно                              *
+   * ============================================================== */
+
+  /** Текст страницы без скриптов/стилей и без нашей панели */
+  function pageText() {
+    if (typeof document.body.innerText === 'string' && document.body.innerText) {
+      return document.body.innerText;
+    }
+    const parts = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        const tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (p.closest('.uchi-bot-panel')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let n;
+    let guard = 0;
+    while ((n = walk.nextNode()) && guard++ < 4000) parts.push(n.nodeValue);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function feedback() {
+    if (!isVisible(document.body)) return null;
+    const body = pageText();
+    const tail = body.slice(-1200);
+    if (/верно|правильно|молодец|отлично|супер/i.test(tail)) return 'correct';
+    if (/неверно|неправильно|ошибка|попробуй ещё|попробуй еще/i.test(tail)) return 'wrong';
+    return null;
+  }
+
+  /* ============================================================== *
+   * 3. Основной цикл                                               *
+   * ============================================================== */
+
+  const state = {
+    lastTaskKey: '',
+    attempts: new Map(),   // taskKey -> сколько раз пытались
+    solvedKeys: new Set(),
+    answerTimes: [],
+    pendingKey: '',
+    pendingUntil: 0,
+    lastActionAt: 0,
+    lastClickedNextAt: 0,
+    timer: null,
+    lastResult: null,
+    hintOnly: false,
+  };
+
+  const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
+
+  function rateLimited() {
+    const now = Date.now();
+    state.answerTimes = state.answerTimes.filter((t) => now - t < 60_000);
+    return state.answerTimes.length >= cfg.maxAnswersPerMinute;
+  }
+
+  function customAnswer(text) {
+    const t = keyOf(text);
+    for (const [k, v] of Object.entries(cfg.custom || {})) {
+      if (!k.trim()) continue;
+      if (t.includes(keyOf(k))) return v;
+    }
+    return null;
+  }
+
+  function tick() {
+    if (!cfg.enabled) return;
+
+    const taskText = collectTaskText();
+    const key = keyOf(taskText);
+    if (!key) return;
+
+    if (cfg.skipSolved && state.solvedKeys.has(key)) {
+      maybeNext();
+      return;
+    }
+
+    if (state.attempts.get(key) >= 3) return; // сдаёмся, чтобы не спамить
+
+    const custom = customAnswer(taskText);
+    const solved = custom
+      ? { answer: custom, alt: [], kind: 'custom', confidence: 1, explain: 'своё правило' }
+      : Solver.solve(taskText);
+
+    const options = collectOptions();
+    const inputs = collectInputs();
+
+    if (!solved) {
+      state.lastResult = null;
+      if (options.length || inputs.length) {
+        setHint(null, taskText, 'Не смог распознать задание');
+      }
+      return;
+    }
+
+    if (solved.confidence < cfg.minConfidence) {
+      state.lastResult = { ...solved, lowConfidence: true };
+      setHint(solved, taskText, `Низкая уверенность (${solved.confidence.toFixed(2)}) — пропускаю`);
+      cfg.stats.skipped++;
+      saveCfg();
+      syncPanel();
+      return;
+    }
+
+    // Выбор варианта
+    let optionIndex = -1;
+    if (options.length) optionIndex = Solver.pickOption(solved, options.map(textOf));
+    if (options.length && optionIndex === -1) {
+      state.lastResult = { ...solved, noOptionMatch: true };
+      setHint(solved, taskText, 'Ответ не совпал ни с одним вариантом');
+      return;
+    }
+
+    setHint(solved, taskText, cfg.dryRun ? 'Подсказка (клики выключены)' : 'Отвечаю…');
+    state.lastResult = solved;
+
+    if (cfg.dryRun || state.hintOnly) return;
+
+    // по одному заданию не кликаем повторно, пока ждём реакцию страницы
+    if (state.pendingKey === key && Date.now() < state.pendingUntil) return;
+    if (state.pendingKey === key && Date.now() >= state.pendingUntil) {
+      log('Ответ не дал результата — помечаю задание решённым', 'warn');
+      state.solvedKeys.add(key);
+      return;
+    }
+
+    if (rateLimited()) {
+      log('Лимит ответов в минуту — пауза', 'warn');
+      return;
+    }
+
+    setTimeout(() => act(solved, options, optionIndex, inputs, key), cfg.clickDelayMs);
+  }
+
+  function act(solved, options, optionIndex, inputs, key) {
+    if (!cfg.enabled || cfg.dryRun) return;
+    const before = feedback();
+    state.pendingKey = key;
+    state.pendingUntil = Date.now() + 6000;
+
+    if (options.length && optionIndex >= 0) {
+      const el = options[optionIndex];
+      if (!alive(el)) return;
+      clickHuman(el);
+      state.answerTimes.push(Date.now());
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      log(`Клик по варианту «${textOf(el).slice(0, 30)}» (${solved.explain || solved.kind})`);
+      finishAfterDelay(key, before);
+      return;
+    }
+
+    if (inputs.length) {
+      const target = inputs[0];
+      if (!alive(target)) return;
+      setInputValue(target, solved.answer);
+      state.answerTimes.push(Date.now());
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      log(`Ввёл ответ: ${solved.answer}`);
+      setTimeout(() => {
+        const btn = findSubmitButton();
+        if (btn) {
+          clickHuman(btn);
+          log('Нажал «Ответить»');
+        }
+        finishAfterDelay(key, before);
+      }, 250);
+      return;
+    }
+
+    log('Не нашёл ни вариантов, ни полей ввода', 'warn');
+  }
+
+  function finishAfterDelay(key, beforeFeedback) {
+    state.pendingKey = key;
+    state.pendingUntil = Math.max(state.pendingUntil, Date.now() + 3000);
+    setTimeout(() => {
+      const after = feedback();
+      if (after === 'correct' && after !== beforeFeedback) {
+        cfg.stats.solved++;
+        state.solvedKeys.add(key);
+        saveCfg();
+        syncPanel();
+        log('Верно ✔', 'ok');
+        if (cfg.autoNext) setTimeout(maybeNext, 600);
+      } else if (after === 'wrong' && after !== beforeFeedback) {
+        cfg.stats.errors++;
+        saveCfg();
+        syncPanel();
+        log('Неверно ✘ — больше не пробую это задание', 'error');
+        state.solvedKeys.add(key);
+      }
+    }, 1200);
+  }
+
+  function maybeNext() {
+    if (!cfg.enabled || !cfg.autoNext) return;
+    // страница ещё не сменила задание — не жмём «Далее» повторно
+    if (state.lastClickedNextAt && Date.now() - state.lastClickedNextAt < 2500) return;
+    const btn = findNextButton();
+    if (btn && Date.now() - state.lastActionAt > 1500) {
+      state.lastActionAt = Date.now();
+      clickHuman(btn);
+      state.lastClickedNextAt = Date.now();
+      log('Переход к следующему заданию');
+    }
+  }
+
+  /* ============================================================== *
+   * 4. Панель управления                                           *
+   * ============================================================== */
+
+  const css = document.createElement('style');
+  css.textContent = `
+  .uchi-bot-panel{position:fixed;z-index:2147483000;right:16px;bottom:16px;width:330px;
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    color:#e9eef5;background:#151a24;border:1px solid #2b3547;border-radius:14px;
+    box-shadow:0 18px 50px rgba(0,0,0,.45);overflow:hidden;user-select:none}
+  .uchi-bot-panel *{box-sizing:border-box}
+  .ubi-head{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#1b2231;cursor:move}
+  .ubi-dot{width:9px;height:9px;border-radius:50%;background:#5b6678;flex:0 0 auto}
+  .ubi-dot.on{background:#39d98a;box-shadow:0 0 8px #39d98a}
+  .ubi-title{font-weight:600;flex:1}
+  .ubi-icon{background:none;border:0;color:#93a1b5;cursor:pointer;font-size:15px;padding:2px 5px;border-radius:6px}
+  .ubi-icon:hover{background:#26303f;color:#fff}
+  .ubi-body{padding:10px 12px 12px;max-height:60vh;overflow:auto}
+  .ubi-body.hidden{display:none}
+  .ubi-row{display:flex;align-items:center;gap:8px;margin:7px 0}
+  .ubi-row label{flex:1;color:#b9c4d4}
+  .ubi-row input[type=number]{width:66px}
+  .ubi-row input[type=text],.ubi-row input[type=number]{background:#0e131b;border:1px solid #2b3547;
+    color:#e9eef5;border-radius:7px;padding:4px 7px;font:inherit}
+  .ubi-switch{appearance:none;width:38px;height:21px;background:#2b3547;border-radius:20px;position:relative;
+    cursor:pointer;transition:.15s;flex:0 0 auto}
+  .ubi-switch:checked{background:#39d98a}
+  .ubi-switch:after{content:"";position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;
+    background:#fff;transition:.15s}
+  .ubi-switch:checked:after{left:20px}
+  .ubi-card{margin-top:10px;padding:9px 10px;border-radius:10px;background:#0f141d;border:1px solid #232c3b}
+  .ubi-label{color:#7d8ba1;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+  .ubi-answer{font:600 20px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#8ef0bb;word-break:break-all}
+  .ubi-muted{color:#7d8ba1;font-size:12px;margin-top:3px}
+  .ubi-task{color:#aebbd0;font-size:12px;max-height:56px;overflow:hidden;margin-bottom:6px}
+  .ubi-btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+  .ubi-btn{flex:1;min-width:88px;background:#22304a;border:1px solid #33456a;color:#dce6f5;border-radius:8px;
+    padding:6px 8px;cursor:pointer;font:inherit}
+  .ubi-btn:hover{background:#2b3c5b}
+  .ubi-btn.primary{background:#2f7d5b;border-color:#3f9b71}
+  .ubi-btn.primary:hover{background:#37956b}
+  .ubi-log{font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:120px;overflow:auto;
+    color:#93a1b5;margin-top:8px}
+  .ubi-log .ok{color:#5ee49b}
+  .ubi-log .error{color:#ff8a8a}
+  .ubi-log .warn{color:#ffd479}
+  .ubi-badge{display:inline-block;padding:1px 6px;border-radius:6px;background:#26303f;color:#9fb0c8;font-size:11px}
+  .ubi-stats{display:flex;gap:10px;font-size:12px;color:#9fb0c8;margin-top:6px}
+  `;
+  document.documentElement.appendChild(css);
+
+  const panel = document.createElement('div');
+  panel.className = 'uchi-bot-panel';
+  panel.innerHTML = `
+    <div class="ubi-head">
+      <span class="ubi-dot" id="ubi-dot"></span>
+      <span class="ubi-title">Помощник Учи.ру</span>
+      <span class="ubi-badge" id="ubi-mode">пауза</span>
+      <button class="ubi-icon" id="ubi-min" title="Свернуть">—</button>
+    </div>
+    <div class="ubi-body" id="ubi-body">
+      <div class="ubi-row">
+        <label for="ubi-en">Включить</label>
+        <input class="ubi-switch" type="checkbox" id="ubi-en">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-dry">Только подсказки (без кликов)</label>
+        <input class="ubi-switch" type="checkbox" id="ubi-dry">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-conf">Порог уверенности</label>
+        <input type="number" id="ubi-conf" min="0" max="1" step="0.05">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-int">Проверка, мс</label>
+        <input type="number" id="ubi-int" min="300" max="5000" step="100">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-next">Само «Далее»</label>
+        <input class="ubi-switch" type="checkbox" id="ubi-next">
+      </div>
+
+      <div class="ubi-card">
+        <div class="ubi-label">Задание</div>
+        <div class="ubi-task" id="ubi-task">—</div>
+        <div class="ubi-label">Предлагаемый ответ</div>
+        <div class="ubi-answer" id="ubi-ans">—</div>
+        <div class="ubi-muted" id="ubi-meta">Ожидание страницы с заданием…</div>
+        <div class="ubi-btns">
+          <button class="ubi-btn" id="ubi-solve">Решить сейчас</button>
+          <button class="ubi-btn primary" id="ubi-answer">Ответить</button>
+        </div>
+        <div class="ubi-btns">
+          <button class="ubi-btn" id="ubi-copy">Скопировать</button>
+          <button class="ubi-btn" id="ubi-rule">Запомнить ответ</button>
+        </div>
+      </div>
+
+      <div class="ubi-stats">
+        <span>✔ <b id="ubi-ok">0</b></span>
+        <span>✘ <b id="ubi-err">0</b></span>
+        <span>⏭ <b id="ubi-skip">0</b></span>
+      </div>
+      <div class="ubi-log" id="ubi-log"></div>
+    </div>`;
+  document.documentElement.appendChild(panel);
+
+  const $ = (id) => panel.querySelector('#' + id);
+  const els = {
+    dot: $('ubi-dot'), mode: $('ubi-mode'), body: $('ubi-body'), min: $('ubi-min'),
+    en: $('ubi-en'), dry: $('ubi-dry'), conf: $('ubi-conf'), int: $('ubi-int'), next: $('ubi-next'),
+    task: $('ubi-task'), ans: $('ubi-ans'), meta: $('ubi-meta'),
+    solve: $('ubi-solve'), answer: $('ubi-answer'), copy: $('ubi-copy'), rule: $('ubi-rule'),
+    ok: $('ubi-ok'), err: $('ubi-err'), skip: $('ubi-skip'), log: $('ubi-log'),
+  };
+
+  function syncPanel() {
+    els.en.checked = cfg.enabled;
+    els.dry.checked = cfg.dryRun;
+    els.conf.value = cfg.minConfidence;
+    els.int.value = cfg.intervalMs;
+    els.next.checked = cfg.autoNext;
+    els.dot.classList.toggle('on', cfg.enabled);
+    els.mode.textContent = !cfg.enabled ? 'пауза' : cfg.dryRun ? 'подсказки' : 'авто';
+    els.mode.style.color = !cfg.enabled ? '#9fb0c8' : cfg.dryRun ? '#ffd479' : '#5ee49b';
+    els.ok.textContent = cfg.stats.solved;
+    els.err.textContent = cfg.stats.errors;
+    els.skip.textContent = cfg.stats.skipped;
+  }
+
+  let lastHint = null;
+  function setHint(solved, taskText, note) {
+    lastHint = { solved, taskText };
+    els.task.textContent = taskText.slice(0, 300);
+    els.ans.textContent = solved ? solved.answer : '—';
+    els.meta.textContent = solved
+      ? `${note || ''} · ${solved.kind} · уверенность ${(solved.confidence ?? 0).toFixed(2)}`
+      : note || '';
+  }
+
+  function renderLog() {
+    if (!els.log) return;
+    els.log.innerHTML = logBox
+      .slice(0, 40)
+      .map((l) => `<div class="${l.kind}">${l.t} — ${l.msg}</div>`)
+      .join('');
+  }
+
+  els.en.addEventListener('change', () => {
+    cfg.enabled = els.en.checked;
+    saveCfg();
+    syncPanel();
+    log(cfg.enabled ? 'Помощник включён' : 'Помощник выключен');
+  });
+  els.dry.addEventListener('change', () => {
+    cfg.dryRun = els.dry.checked;
+    saveCfg();
+    syncPanel();
+  });
+  els.conf.addEventListener('change', () => {
+    cfg.minConfidence = Math.min(1, Math.max(0, Number(els.conf.value) || 0));
+    saveCfg();
+  });
+  els.int.addEventListener('change', () => {
+    cfg.intervalMs = Math.min(5000, Math.max(300, Number(els.int.value) || 900));
+    saveCfg();
+    restartLoop();
+  });
+  els.next.addEventListener('change', () => {
+    cfg.autoNext = els.next.checked;
+    saveCfg();
+  });
+
+  els.min.addEventListener('click', () => {
+    els.body.classList.toggle('hidden');
+    els.min.textContent = els.body.classList.contains('hidden') ? '+' : '—';
+  });
+
+  els.solve.addEventListener('click', () => {
+    const text = collectTaskText();
+    const solved = Solver.solve(text);
+    if (!solved) {
+      setHint(null, text, 'Не распознал задание — попробуйте «Запомнить ответ»');
+      return;
+    }
+    setHint(solved, text, 'Ручной запуск');
+    log(`Решение: ${solved.answer} (${solved.rule || solved.kind})`, 'ok');
+  });
+
+  els.answer.addEventListener('click', () => {
+    const text = collectTaskText();
+    const solved = Solver.solve(text) || (lastHint?.solved ?? null);
+    if (!solved) return log('Нечего отвечать', 'warn');
+    const options = collectOptions();
+    const idx = options.length ? Solver.pickOption(solved, options.map(textOf)) : -1;
+    const inputs = collectInputs();
+    if (options.length && idx === -1) return log('Ответ не найден среди вариантов', 'warn');
+    act(solved, options, idx, inputs, keyOf(text));
+  });
+
+  els.copy.addEventListener('click', async () => {
+    if (!lastHint?.solved) return;
+    try {
+      await navigator.clipboard.writeText(lastHint.solved.answer);
+      log('Ответ скопирован');
+    } catch {
+      log('Буфер обмена недоступен', 'warn');
+    }
+  });
+
+  els.rule.addEventListener('click', () => {
+    if (!lastHint?.solved) return;
+    const cond = (prompt('При каком условии (фрагмент текста задания) использовать ответ?', lastHint.taskText.slice(0, 40)) || '').trim();
+    if (!cond) return;
+    const val = (prompt('Ответ:', lastHint.solved.answer) || '').trim();
+    if (!val) return;
+    cfg.custom[cond] = val;
+    saveCfg();
+    log(`Запомнил правило «${cond}» → ${val}`, 'ok');
+  });
+
+  // перетаскивание
+  (() => {
+    const head = panel.querySelector('.ubi-head');
+    let sx = 0;
+    let sy = 0;
+    let ox = 0;
+    let oy = 0;
+    let dragging = false;
+    head.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      sx = e.clientX;
+      sy = e.clientY;
+      const r = panel.getBoundingClientRect();
+      ox = r.left;
+      oy = r.top;
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+      panel.style.left = ox + 'px';
+      panel.style.top = oy + 'px';
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      panel.style.left = Math.max(0, ox + e.clientX - sx) + 'px';
+      panel.style.top = Math.max(0, oy + e.clientY - sy) + 'px';
+    });
+    window.addEventListener('pointerup', () => (dragging = false));
+  })();
+
+  /* ============================================================== *
+   * 5. Запуск                                                      *
+   * ============================================================== */
+
+  function restartLoop() {
+    clearInterval(state.timer);
+    state.timer = setInterval(tick, cfg.intervalMs);
+  }
+
+  // горячая клавиша Alt+U — пауза/старт
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey && e.key.toLowerCase() === 'u') {
+      cfg.enabled = !cfg.enabled;
+      saveCfg();
+      syncPanel();
+      log(cfg.enabled ? 'Старт (Alt+U)' : 'Пауза (Alt+U)');
+    }
+  });
+
+  // сброс «уже решённых» при смене страницы
+  window.addEventListener('popstate', () => {
+    state.solvedKeys.clear();
+    state.attempts.clear();
+  });
+
+  // отладочный доступ (в консоли браузера): __uchiBot.state / .feedback() / .cfg
+  window.__uchiBot = { state, cfg, feedback, collectOptions, collectTaskText, solve: (t) => Solver.solve(t || collectTaskText()) };
+
+  syncPanel();
+  restartLoop();
+  log('Панель загружена. Alt+U — старт/пауза. По умолчанию включены только подсказки.');
+})();
+
+})();

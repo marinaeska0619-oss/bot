@@ -1,0 +1,13 @@
+{
+  "name": "uchi-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Userscript-помощник для автоматического решения карточек на Учи.ру (адаптивный движок)",
+  "type": "module",
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "lint": "node --check src/core/rational.js && node --check src/core/expr.js && node --check src/core/solver.js"
+  },
+  "license": "MIT"
+}

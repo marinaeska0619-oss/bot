@@ -1,0 +1,731 @@
+/* Сгенерировано 2026-12-08 — правьте src/ и запускайте npm run build */
+(function () {
+'use strict';
+/* global __SOLVER__ */
+
+(function () {
+  'use strict';
+
+  /* ============================================================== *
+   * 0. Окружение                                                   *
+   * ============================================================== */
+
+  const Solver = window.__SOLVER__;
+  if (!Solver) {
+    console.error('[uchi-bot] Ядро не загружено: соберите скрипт через `npm run build`.');
+    return;
+  }
+
+  const STORE_KEY = 'uchi-bot:v1';
+  const LOG_MAX = 300;
+
+  const DEFAULTS = {
+    enabled: false,          // включать только осознанно
+    dryRun: true,            // по умолчанию только подсказывает, не кликает
+    minConfidence: 0.6,      // ниже — пропускать
+    intervalMs: 900,         // период проверки страницы
+    clickDelayMs: 450,       // пауза перед кликом
+    maxAnswersPerMinute: 12, // защита от «пулемёта»
+    autoNext: true,          // нажимать «Дальше/Далее» после верного ответа
+    skipSolved: true,        // не отвечать дважды на одинаковое задание
+    log: [],
+    custom: {},              // свои пары «условие → ответ»
+    stats: { solved: 0, skipped: 0, errors: 0 },
+  };
+
+  function loadCfg() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+      return { ...JSON.parse(JSON.stringify(DEFAULTS)), ...raw, log: [] };
+    } catch {
+      return { ...JSON.parse(JSON.stringify(DEFAULTS)) };
+    }
+  }
+
+  let cfg = loadCfg();
+  let saveTimer = null;
+  function saveCfg() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      const { log, ...rest } = cfg;
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(rest));
+      } catch (e) {
+        console.warn('[uchi-bot] не удалось сохранить настройки', e);
+      }
+    }, 250);
+  }
+
+  const logBox = [];
+  function log(msg, kind = 'info') {
+    const line = { t: new Date().toLocaleTimeString('ru-RU'), msg, kind };
+    logBox.unshift(line);
+    if (logBox.length > LOG_MAX) logBox.length = LOG_MAX;
+    renderLog();
+    (kind === 'error' ? console.warn : console.log)('[uchi-bot]', msg);
+  }
+
+  /* ============================================================== *
+   * 1. DOM-утилиты                                                 *
+   * ============================================================== */
+
+  const SEL = {
+    // подкручивается под текущую вёрстку Учи.ру через панель «Селекторы»
+    task: '.task, .ex-task, [class*="task-body"], [class*="task_text"], .card, main',
+    option: 'button, [role="button"], .btn, [class*="option"], [class*="answer-item"], [class*="variant"]',
+    input: 'input[type="text"], input:not([type]), textarea, [contenteditable="true"]',
+    submit: 'button, [role="button"], .btn, [class*="submit"], [class*="check"]',
+  };
+
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el);
+    const opacity = st.opacity === '' || st.opacity == null ? 1 : Number(st.opacity);
+    return st.visibility !== 'hidden' && st.display !== 'none' && opacity > 0.05;
+  };
+
+  const textOf = (el) => {
+    if (!el) return '';
+    const raw = typeof el.innerText === 'string' && el.innerText ? el.innerText : el.textContent || '';
+    return raw.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  };
+
+  /** Текст, который принадлежит именно этому блоку, а не его потомкам-вариантам */
+  const ownTextLength = (el) => {
+    let len = 0;
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) len += node.textContent.trim().length;
+    }
+    return len;
+  };
+
+  const shortText = (el, max = 48) => {
+    const t = textOf(el);
+    return t.length > 0 && t.length <= max ? t : '';
+  };
+
+  const alive = (el) => !!el && document.contains(el);
+
+  /** Собрать видимые кнопки-варианты: группы соседних элементов с коротким текстом */
+  function collectOptions() {
+    const nodes = [...document.querySelectorAll(SEL.option)].filter(
+      (el) => isVisible(el) && shortText(el, 60) && !el.closest('.uchi-bot-panel'),
+    );
+    const groups = new Map();
+    for (const el of nodes) {
+      const parent = el.parentElement;
+      if (!parent) continue;
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push(el);
+    }
+    let best = null;
+    for (const [parent, list] of groups) {
+      const uniq = [...new Set(list)];
+      if (uniq.length < 2 || uniq.length > 8) continue;
+      const score = uniq.length + (parent.className?.toString().match(/answer|option|variant/i) ? 5 : 0);
+      if (!best || score > best.score) best = { parent, items: uniq, score };
+    }
+    return best ? best.items : [];
+  }
+
+  function collectInputs() {
+    return [...document.querySelectorAll(SEL.input)].filter(
+      (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
+    );
+  }
+
+  /**
+   * Текст задания. Логика: ищем «листовые» блоки с заданием (у которых текст
+   * в основном свой, а не в кнопках-вариантах) и выбираем самый насыщенный цифрами.
+   */
+  function collectTaskText() {
+    const sel = [
+      '[class*="task" i]', '[class*="exercise" i]', '[class*="quest" i]',
+      '[class*="card" i]', '[class*="title" i]', 'h1', 'h2', 'h3',
+    ].join(',');
+    const blocks = [...document.querySelectorAll(sel)].filter(
+      (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
+    );
+
+    const hasDigits = (el) => /\d/.test(textOf(el));
+
+    // «листовые» блоки: внутри них нет другого блока с текстом и цифрами
+    const leafy = blocks.filter(
+      (el) => !blocks.some((o) => o !== el && el.contains(o) && hasDigits(o) && textOf(o).length >= 8),
+    );
+
+    const candidates = [];
+    for (const el of leafy) {
+      const text = textOf(el);
+      if (text.length < 8 || text.length > 500) continue;
+
+      // убираем тексты кнопок-вариантов, чтобы не мешали распознаванию
+      let core = text;
+      const optionTexts = [...el.querySelectorAll('button,[role="button"],li')]
+        .filter((b) => shortText(b, 40))
+        .map(textOf)
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length);
+      for (const ot of optionTexts) core = core.split(ot).join(' ');
+      core = core.replace(/\s+/g, ' ').trim();
+
+      if (core.length < 6 || !/\d/.test(core)) continue;
+
+      const digits = (core.match(/\d/g) || []).length;
+      const score = digits * 3 - core.length / 25 + (ownTextLength(el) > 0 ? 2 : 0);
+      candidates.push({ core, score });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    if (candidates.length) return candidates[0].core;
+
+    // запасной вариант — первый листовой блок с цифрами
+    const fallback = blocks.find((el) => /\d/.test(textOf(el)) && textOf(el).length < 300);
+    return fallback ? textOf(fallback) : '';
+  }
+
+  /** Текст кнопки без стрелок и значков: «Дальше →» -> «дальше» */
+  const buttonLabel = (el) =>
+    textOf(el).toLowerCase().replace(/[^a-zа-яё0-9 ]/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  /** Найти кнопку подтверждения по тексту */
+  function findSubmitButton() {
+    const words = /^(ответить|проверить|готово|проверить ответ|ответ)$/;
+    return [...document.querySelectorAll(SEL.submit)].find(
+      (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
+    );
+  }
+
+  function findNextButton() {
+    const words = /^(далее|дальше|продолжить|next|следующее|следующая|следующий|дальше по уроку)$/;
+    return [...document.querySelectorAll(SEL.submit)].find(
+      (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
+    );
+  }
+
+  /** Ввод значения «как человек» (React/Vue слушают input-события) */
+  function setInputValue(el, value) {
+    if (el.isContentEditable) {
+      el.focus();
+      el.textContent = value;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }));
+      return;
+    }
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+  }
+
+  const clickHuman = (el) => {
+    const r = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new PointerEvent('pointerup', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.click();
+  };
+
+  /* ============================================================== *
+   * 2. Обратная связь: верно/неверно                              *
+   * ============================================================== */
+
+  /** Текст страницы без скриптов/стилей и без нашей панели */
+  function pageText() {
+    if (typeof document.body.innerText === 'string' && document.body.innerText) {
+      return document.body.innerText;
+    }
+    const parts = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        const tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (p.closest('.uchi-bot-panel')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let n;
+    let guard = 0;
+    while ((n = walk.nextNode()) && guard++ < 4000) parts.push(n.nodeValue);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function feedback() {
+    if (!isVisible(document.body)) return null;
+    const body = pageText();
+    const tail = body.slice(-1200);
+    if (/верно|правильно|молодец|отлично|супер/i.test(tail)) return 'correct';
+    if (/неверно|неправильно|ошибка|попробуй ещё|попробуй еще/i.test(tail)) return 'wrong';
+    return null;
+  }
+
+  /* ============================================================== *
+   * 3. Основной цикл                                               *
+   * ============================================================== */
+
+  const state = {
+    lastTaskKey: '',
+    attempts: new Map(),   // taskKey -> сколько раз пытались
+    solvedKeys: new Set(),
+    answerTimes: [],
+    pendingKey: '',
+    pendingUntil: 0,
+    lastActionAt: 0,
+    lastClickedNextAt: 0,
+    timer: null,
+    lastResult: null,
+    hintOnly: false,
+  };
+
+  const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
+
+  function rateLimited() {
+    const now = Date.now();
+    state.answerTimes = state.answerTimes.filter((t) => now - t < 60_000);
+    return state.answerTimes.length >= cfg.maxAnswersPerMinute;
+  }
+
+  function customAnswer(text) {
+    const t = keyOf(text);
+    for (const [k, v] of Object.entries(cfg.custom || {})) {
+      if (!k.trim()) continue;
+      if (t.includes(keyOf(k))) return v;
+    }
+    return null;
+  }
+
+  function tick() {
+    if (!cfg.enabled) return;
+
+    const taskText = collectTaskText();
+    const key = keyOf(taskText);
+    if (!key) return;
+
+    if (cfg.skipSolved && state.solvedKeys.has(key)) {
+      maybeNext();
+      return;
+    }
+
+    if (state.attempts.get(key) >= 3) return; // сдаёмся, чтобы не спамить
+
+    const custom = customAnswer(taskText);
+    const solved = custom
+      ? { answer: custom, alt: [], kind: 'custom', confidence: 1, explain: 'своё правило' }
+      : Solver.solve(taskText);
+
+    const options = collectOptions();
+    const inputs = collectInputs();
+
+    if (!solved) {
+      state.lastResult = null;
+      if (options.length || inputs.length) {
+        setHint(null, taskText, 'Не смог распознать задание');
+      }
+      return;
+    }
+
+    if (solved.confidence < cfg.minConfidence) {
+      state.lastResult = { ...solved, lowConfidence: true };
+      setHint(solved, taskText, `Низкая уверенность (${solved.confidence.toFixed(2)}) — пропускаю`);
+      cfg.stats.skipped++;
+      saveCfg();
+      syncPanel();
+      return;
+    }
+
+    // Выбор варианта
+    let optionIndex = -1;
+    if (options.length) optionIndex = Solver.pickOption(solved, options.map(textOf));
+    if (options.length && optionIndex === -1) {
+      state.lastResult = { ...solved, noOptionMatch: true };
+      setHint(solved, taskText, 'Ответ не совпал ни с одним вариантом');
+      return;
+    }
+
+    setHint(solved, taskText, cfg.dryRun ? 'Подсказка (клики выключены)' : 'Отвечаю…');
+    state.lastResult = solved;
+
+    if (cfg.dryRun || state.hintOnly) return;
+
+    // по одному заданию не кликаем повторно, пока ждём реакцию страницы
+    if (state.pendingKey === key && Date.now() < state.pendingUntil) return;
+    if (state.pendingKey === key && Date.now() >= state.pendingUntil) {
+      log('Ответ не дал результата — помечаю задание решённым', 'warn');
+      state.solvedKeys.add(key);
+      return;
+    }
+
+    if (rateLimited()) {
+      log('Лимит ответов в минуту — пауза', 'warn');
+      return;
+    }
+
+    setTimeout(() => act(solved, options, optionIndex, inputs, key), cfg.clickDelayMs);
+  }
+
+  function act(solved, options, optionIndex, inputs, key) {
+    if (!cfg.enabled || cfg.dryRun) return;
+    const before = feedback();
+    state.pendingKey = key;
+    state.pendingUntil = Date.now() + 6000;
+
+    if (options.length && optionIndex >= 0) {
+      const el = options[optionIndex];
+      if (!alive(el)) return;
+      clickHuman(el);
+      state.answerTimes.push(Date.now());
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      log(`Клик по варианту «${textOf(el).slice(0, 30)}» (${solved.explain || solved.kind})`);
+      finishAfterDelay(key, before);
+      return;
+    }
+
+    if (inputs.length) {
+      const target = inputs[0];
+      if (!alive(target)) return;
+      setInputValue(target, solved.answer);
+      state.answerTimes.push(Date.now());
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      log(`Ввёл ответ: ${solved.answer}`);
+      setTimeout(() => {
+        const btn = findSubmitButton();
+        if (btn) {
+          clickHuman(btn);
+          log('Нажал «Ответить»');
+        }
+        finishAfterDelay(key, before);
+      }, 250);
+      return;
+    }
+
+    log('Не нашёл ни вариантов, ни полей ввода', 'warn');
+  }
+
+  function finishAfterDelay(key, beforeFeedback) {
+    state.pendingKey = key;
+    state.pendingUntil = Math.max(state.pendingUntil, Date.now() + 3000);
+    setTimeout(() => {
+      const after = feedback();
+      if (after === 'correct' && after !== beforeFeedback) {
+        cfg.stats.solved++;
+        state.solvedKeys.add(key);
+        saveCfg();
+        syncPanel();
+        log('Верно ✔', 'ok');
+        if (cfg.autoNext) setTimeout(maybeNext, 600);
+      } else if (after === 'wrong' && after !== beforeFeedback) {
+        cfg.stats.errors++;
+        saveCfg();
+        syncPanel();
+        log('Неверно ✘ — больше не пробую это задание', 'error');
+        state.solvedKeys.add(key);
+      }
+    }, 1200);
+  }
+
+  function maybeNext() {
+    if (!cfg.enabled || !cfg.autoNext) return;
+    // страница ещё не сменила задание — не жмём «Далее» повторно
+    if (state.lastClickedNextAt && Date.now() - state.lastClickedNextAt < 2500) return;
+    const btn = findNextButton();
+    if (btn && Date.now() - state.lastActionAt > 1500) {
+      state.lastActionAt = Date.now();
+      clickHuman(btn);
+      state.lastClickedNextAt = Date.now();
+      log('Переход к следующему заданию');
+    }
+  }
+
+  /* ============================================================== *
+   * 4. Панель управления                                           *
+   * ============================================================== */
+
+  const css = document.createElement('style');
+  css.textContent = `
+  .uchi-bot-panel{position:fixed;z-index:2147483000;right:16px;bottom:16px;width:330px;
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    color:#e9eef5;background:#151a24;border:1px solid #2b3547;border-radius:14px;
+    box-shadow:0 18px 50px rgba(0,0,0,.45);overflow:hidden;user-select:none}
+  .uchi-bot-panel *{box-sizing:border-box}
+  .ubi-head{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#1b2231;cursor:move}
+  .ubi-dot{width:9px;height:9px;border-radius:50%;background:#5b6678;flex:0 0 auto}
+  .ubi-dot.on{background:#39d98a;box-shadow:0 0 8px #39d98a}
+  .ubi-title{font-weight:600;flex:1}
+  .ubi-icon{background:none;border:0;color:#93a1b5;cursor:pointer;font-size:15px;padding:2px 5px;border-radius:6px}
+  .ubi-icon:hover{background:#26303f;color:#fff}
+  .ubi-body{padding:10px 12px 12px;max-height:60vh;overflow:auto}
+  .ubi-body.hidden{display:none}
+  .ubi-row{display:flex;align-items:center;gap:8px;margin:7px 0}
+  .ubi-row label{flex:1;color:#b9c4d4}
+  .ubi-row input[type=number]{width:66px}
+  .ubi-row input[type=text],.ubi-row input[type=number]{background:#0e131b;border:1px solid #2b3547;
+    color:#e9eef5;border-radius:7px;padding:4px 7px;font:inherit}
+  .ubi-switch{appearance:none;width:38px;height:21px;background:#2b3547;border-radius:20px;position:relative;
+    cursor:pointer;transition:.15s;flex:0 0 auto}
+  .ubi-switch:checked{background:#39d98a}
+  .ubi-switch:after{content:"";position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;
+    background:#fff;transition:.15s}
+  .ubi-switch:checked:after{left:20px}
+  .ubi-card{margin-top:10px;padding:9px 10px;border-radius:10px;background:#0f141d;border:1px solid #232c3b}
+  .ubi-label{color:#7d8ba1;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+  .ubi-answer{font:600 20px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#8ef0bb;word-break:break-all}
+  .ubi-muted{color:#7d8ba1;font-size:12px;margin-top:3px}
+  .ubi-task{color:#aebbd0;font-size:12px;max-height:56px;overflow:hidden;margin-bottom:6px}
+  .ubi-btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+  .ubi-btn{flex:1;min-width:88px;background:#22304a;border:1px solid #33456a;color:#dce6f5;border-radius:8px;
+    padding:6px 8px;cursor:pointer;font:inherit}
+  .ubi-btn:hover{background:#2b3c5b}
+  .ubi-btn.primary{background:#2f7d5b;border-color:#3f9b71}
+  .ubi-btn.primary:hover{background:#37956b}
+  .ubi-log{font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:120px;overflow:auto;
+    color:#93a1b5;margin-top:8px}
+  .ubi-log .ok{color:#5ee49b}
+  .ubi-log .error{color:#ff8a8a}
+  .ubi-log .warn{color:#ffd479}
+  .ubi-badge{display:inline-block;padding:1px 6px;border-radius:6px;background:#26303f;color:#9fb0c8;font-size:11px}
+  .ubi-stats{display:flex;gap:10px;font-size:12px;color:#9fb0c8;margin-top:6px}
+  `;
+  document.documentElement.appendChild(css);
+
+  const panel = document.createElement('div');
+  panel.className = 'uchi-bot-panel';
+  panel.innerHTML = `
+    <div class="ubi-head">
+      <span class="ubi-dot" id="ubi-dot"></span>
+      <span class="ubi-title">Помощник Учи.ру</span>
+      <span class="ubi-badge" id="ubi-mode">пауза</span>
+      <button class="ubi-icon" id="ubi-min" title="Свернуть">—</button>
+    </div>
+    <div class="ubi-body" id="ubi-body">
+      <div class="ubi-row">
+        <label for="ubi-en">Включить</label>
+        <input class="ubi-switch" type="checkbox" id="ubi-en">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-dry">Только подсказки (без кликов)</label>
+        <input class="ubi-switch" type="checkbox" id="ubi-dry">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-conf">Порог уверенности</label>
+        <input type="number" id="ubi-conf" min="0" max="1" step="0.05">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-int">Проверка, мс</label>
+        <input type="number" id="ubi-int" min="300" max="5000" step="100">
+      </div>
+      <div class="ubi-row">
+        <label for="ubi-next">Само «Далее»</label>
+        <input class="ubi-switch" type="checkbox" id="ubi-next">
+      </div>
+
+      <div class="ubi-card">
+        <div class="ubi-label">Задание</div>
+        <div class="ubi-task" id="ubi-task">—</div>
+        <div class="ubi-label">Предлагаемый ответ</div>
+        <div class="ubi-answer" id="ubi-ans">—</div>
+        <div class="ubi-muted" id="ubi-meta">Ожидание страницы с заданием…</div>
+        <div class="ubi-btns">
+          <button class="ubi-btn" id="ubi-solve">Решить сейчас</button>
+          <button class="ubi-btn primary" id="ubi-answer">Ответить</button>
+        </div>
+        <div class="ubi-btns">
+          <button class="ubi-btn" id="ubi-copy">Скопировать</button>
+          <button class="ubi-btn" id="ubi-rule">Запомнить ответ</button>
+        </div>
+      </div>
+
+      <div class="ubi-stats">
+        <span>✔ <b id="ubi-ok">0</b></span>
+        <span>✘ <b id="ubi-err">0</b></span>
+        <span>⏭ <b id="ubi-skip">0</b></span>
+      </div>
+      <div class="ubi-log" id="ubi-log"></div>
+    </div>`;
+  document.documentElement.appendChild(panel);
+
+  const $ = (id) => panel.querySelector('#' + id);
+  const els = {
+    dot: $('ubi-dot'), mode: $('ubi-mode'), body: $('ubi-body'), min: $('ubi-min'),
+    en: $('ubi-en'), dry: $('ubi-dry'), conf: $('ubi-conf'), int: $('ubi-int'), next: $('ubi-next'),
+    task: $('ubi-task'), ans: $('ubi-ans'), meta: $('ubi-meta'),
+    solve: $('ubi-solve'), answer: $('ubi-answer'), copy: $('ubi-copy'), rule: $('ubi-rule'),
+    ok: $('ubi-ok'), err: $('ubi-err'), skip: $('ubi-skip'), log: $('ubi-log'),
+  };
+
+  function syncPanel() {
+    els.en.checked = cfg.enabled;
+    els.dry.checked = cfg.dryRun;
+    els.conf.value = cfg.minConfidence;
+    els.int.value = cfg.intervalMs;
+    els.next.checked = cfg.autoNext;
+    els.dot.classList.toggle('on', cfg.enabled);
+    els.mode.textContent = !cfg.enabled ? 'пауза' : cfg.dryRun ? 'подсказки' : 'авто';
+    els.mode.style.color = !cfg.enabled ? '#9fb0c8' : cfg.dryRun ? '#ffd479' : '#5ee49b';
+    els.ok.textContent = cfg.stats.solved;
+    els.err.textContent = cfg.stats.errors;
+    els.skip.textContent = cfg.stats.skipped;
+  }
+
+  let lastHint = null;
+  function setHint(solved, taskText, note) {
+    lastHint = { solved, taskText };
+    els.task.textContent = taskText.slice(0, 300);
+    els.ans.textContent = solved ? solved.answer : '—';
+    els.meta.textContent = solved
+      ? `${note || ''} · ${solved.kind} · уверенность ${(solved.confidence ?? 0).toFixed(2)}`
+      : note || '';
+  }
+
+  function renderLog() {
+    if (!els.log) return;
+    els.log.innerHTML = logBox
+      .slice(0, 40)
+      .map((l) => `<div class="${l.kind}">${l.t} — ${l.msg}</div>`)
+      .join('');
+  }
+
+  els.en.addEventListener('change', () => {
+    cfg.enabled = els.en.checked;
+    saveCfg();
+    syncPanel();
+    log(cfg.enabled ? 'Помощник включён' : 'Помощник выключен');
+  });
+  els.dry.addEventListener('change', () => {
+    cfg.dryRun = els.dry.checked;
+    saveCfg();
+    syncPanel();
+  });
+  els.conf.addEventListener('change', () => {
+    cfg.minConfidence = Math.min(1, Math.max(0, Number(els.conf.value) || 0));
+    saveCfg();
+  });
+  els.int.addEventListener('change', () => {
+    cfg.intervalMs = Math.min(5000, Math.max(300, Number(els.int.value) || 900));
+    saveCfg();
+    restartLoop();
+  });
+  els.next.addEventListener('change', () => {
+    cfg.autoNext = els.next.checked;
+    saveCfg();
+  });
+
+  els.min.addEventListener('click', () => {
+    els.body.classList.toggle('hidden');
+    els.min.textContent = els.body.classList.contains('hidden') ? '+' : '—';
+  });
+
+  els.solve.addEventListener('click', () => {
+    const text = collectTaskText();
+    const solved = Solver.solve(text);
+    if (!solved) {
+      setHint(null, text, 'Не распознал задание — попробуйте «Запомнить ответ»');
+      return;
+    }
+    setHint(solved, text, 'Ручной запуск');
+    log(`Решение: ${solved.answer} (${solved.rule || solved.kind})`, 'ok');
+  });
+
+  els.answer.addEventListener('click', () => {
+    const text = collectTaskText();
+    const solved = Solver.solve(text) || (lastHint?.solved ?? null);
+    if (!solved) return log('Нечего отвечать', 'warn');
+    const options = collectOptions();
+    const idx = options.length ? Solver.pickOption(solved, options.map(textOf)) : -1;
+    const inputs = collectInputs();
+    if (options.length && idx === -1) return log('Ответ не найден среди вариантов', 'warn');
+    act(solved, options, idx, inputs, keyOf(text));
+  });
+
+  els.copy.addEventListener('click', async () => {
+    if (!lastHint?.solved) return;
+    try {
+      await navigator.clipboard.writeText(lastHint.solved.answer);
+      log('Ответ скопирован');
+    } catch {
+      log('Буфер обмена недоступен', 'warn');
+    }
+  });
+
+  els.rule.addEventListener('click', () => {
+    if (!lastHint?.solved) return;
+    const cond = (prompt('При каком условии (фрагмент текста задания) использовать ответ?', lastHint.taskText.slice(0, 40)) || '').trim();
+    if (!cond) return;
+    const val = (prompt('Ответ:', lastHint.solved.answer) || '').trim();
+    if (!val) return;
+    cfg.custom[cond] = val;
+    saveCfg();
+    log(`Запомнил правило «${cond}» → ${val}`, 'ok');
+  });
+
+  // перетаскивание
+  (() => {
+    const head = panel.querySelector('.ubi-head');
+    let sx = 0;
+    let sy = 0;
+    let ox = 0;
+    let oy = 0;
+    let dragging = false;
+    head.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      sx = e.clientX;
+      sy = e.clientY;
+      const r = panel.getBoundingClientRect();
+      ox = r.left;
+      oy = r.top;
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+      panel.style.left = ox + 'px';
+      panel.style.top = oy + 'px';
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      panel.style.left = Math.max(0, ox + e.clientX - sx) + 'px';
+      panel.style.top = Math.max(0, oy + e.clientY - sy) + 'px';
+    });
+    window.addEventListener('pointerup', () => (dragging = false));
+  })();
+
+  /* ============================================================== *
+   * 5. Запуск                                                      *
+   * ============================================================== */
+
+  function restartLoop() {
+    clearInterval(state.timer);
+    state.timer = setInterval(tick, cfg.intervalMs);
+  }
+
+  // горячая клавиша Alt+U — пауза/старт
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey && e.key.toLowerCase() === 'u') {
+      cfg.enabled = !cfg.enabled;
+      saveCfg();
+      syncPanel();
+      log(cfg.enabled ? 'Старт (Alt+U)' : 'Пауза (Alt+U)');
+    }
+  });
+
+  // сброс «уже решённых» при смене страницы
+  window.addEventListener('popstate', () => {
+    state.solvedKeys.clear();
+    state.attempts.clear();
+  });
+
+  // отладочный доступ (в консоли браузера): __uchiBot.state / .feedback() / .cfg
+  window.__uchiBot = { state, cfg, feedback, collectOptions, collectTaskText, solve: (t) => Solver.solve(t || collectTaskText()) };
+
+  syncPanel();
+  restartLoop();
+  log('Панель загружена. Alt+U — старт/пауза. По умолчанию включены только подсказки.');
+})();
+})();
