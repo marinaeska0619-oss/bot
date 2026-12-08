@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Помощник Учи.ру",
   "short_name": "Помощник",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Решает карточки на учи.ру: математика, информатика, русский и английский. По умолчанию только подсказки — клики включаются вручную.",
   "minimum_chrome_version": "110",
   "icons": {
@@ -21,15 +21,24 @@
       "128": "icons/icon128.png"
     }
   },
-  "permissions": ["storage", "activeTab", "scripting"],
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
   "host_permissions": [
     "*://uchi.ru/*",
     "*://*.uchi.ru/*"
   ],
   "content_scripts": [
     {
-      "matches": ["*://uchi.ru/*", "*://*.uchi.ru/*"],
-      "js": ["content.js"],
+      "matches": [
+        "*://uchi.ru/*",
+        "*://*.uchi.ru/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle",
       "all_frames": false
     }
@@ -39,7 +48,9 @@
   },
   "commands": {
     "toggle-bot": {
-      "suggested_key": { "default": "Alt+U" },
+      "suggested_key": {
+        "default": "Alt+U"
+      },
       "description": "Включить или выключить помощника"
     }
   }

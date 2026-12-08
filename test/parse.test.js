@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+// после всех тестов выходим: у jsdom остаются живые таймеры
+test.after(() => setTimeout(() => process.exit(0), 50).unref());
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const content = readFileSync(join(root, 'extension', 'content.js'), 'utf8');
+
+/**
+ * Поднимаем собранный content.js в jsdom с заданной вёрсткой страницы.
+ * Учи.ру отдаёт нестандартные классы, поэтому вёрстка в тестах — «похожая,
+ * но не такая», чтобы проверять эвристику, а не захардкоженные селекторы.
+ */
+function mount(html) {
+  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, {
+    url: 'https://uchi.ru/tasks/123',
+    pretendToBeVisual: true,
+    runScripts: 'outside-only', // window.eval должен выполняться в контексте страницы
+  });
+  const { window } = dom;
+  window.__SOLVER__ = { solve: () => null, solveOptions: () => null };
+  window.chrome = { runtime: { onMessage: { addListener() {} }, sendMessage() {} }, storage: undefined };
+  window.chrome.storage = undefined;
+  // элементы должны «быть видимыми»: jsdom не считает размеры, поэтому
+  // getBoundingClientRect отдаём ненулевым для всего, что не display:none
+  window.Element.prototype.getBoundingClientRect = function () {
+    const hidden = this.style && this.style.display === 'none';
+    return { x: 0, y: this.__y ?? 10, top: this.__y ?? 10, left: 0, right: 100, bottom: 40, width: 100, height: 30, hidden };
+  };
+  // гасим таймеры панели — в тестах они не нужны и держат процесс живым
+  window.setInterval = () => 0;
+  window.setTimeout = () => 0;
+  window.requestAnimationFrame = () => 0;
+  window.eval(content);
+  return window;
+}
+
+const bot = (w) => w.__uchiBot;
+
+test('номер задания не принимается за условие', () => {
+  const w = mount(`
+    <div class="app">
+      <div class="head"><span class="counter">4</span></div>
+      <div class="card"><p class="statement">Вычисли: 45 : 9 + 3</p></div>
+      <div class="answers">
+        <div class="card"><span>5</span></div>
+        <div class="card"><span>8</span></div>
+        <div class="card"><span>6</span></div>
+      </div>
+    </div>`);
+  const task = bot(w).collectTaskText();
+  assert.match(task, /45 : 9 \+ 3/, 'в задании должно быть условие, а не номер');
+  assert.notEqual(task.trim(), '4');
+  w.close();
+});
+
+test('варианты ответа находятся в карточках, кнопки управления — нет', () => {
+  const w = mount(`
+    <div class="task">
+      <p>Сколько будет 2 + 2?</p>
+      <div class="cards">
+        <div class="card">3</div>
+        <div class="card">4</div>
+        <div class="card">5</div>
+      </div>
+      <button class="next">Дальше</button>
+    </div>`);
+  const texts = Array.from(bot(w).collectOptions(), (el) => el.textContent.trim());
+  assert.deepEqual(texts, ['3', '4', '5']);
+  w.close();
+});
+
+test('задание с полем ввода распознаётся, поле находится', () => {
+  const w = mount(`
+    <div class="exercise">
+      <div class="exercise-text">Запиши ответ: 1011 в двоичной — это сколько в десятичной?</div>
+      <input type="text" class="answer-field">
+    </div>`);
+  const task = bot(w).collectTaskText();
+  assert.match(task, /1011/);
+  assert.ok(bot(w).collectTaskText().length > 10);
+  w.close();
+});
+
+test('пустая страница не даёт ложного задания', () => {
+  const w = mount(`<div class="app"><button>Дальше</button><span>Задание 7</span></div>`);
+  assert.equal(bot(w).looksLikeTask('4'), false);
+  assert.equal(bot(w).looksLikeTask('Задание 4'), false);
+  assert.equal(bot(w).looksLikeTask('Дальше'), false);
+  assert.equal(bot(w).looksLikeTask('Вычисли 12 + 7'), true);
+  w.close();
+});
+
+test('вёрстка с role=radio тоже даёт варианты', () => {
+  const w = mount(`
+    <div class="question">Выбери верное равенство: 7 · 8 = ?</div>
+    <div class="row">
+      <div role="radio">54</div>
+      <div role="radio">56</div>
+      <div role="radio">64</div>
+    </div>`);
+  const texts = Array.from(bot(w).collectOptions(), (el) => el.textContent.trim());
+  assert.deepEqual(texts, ['54', '56', '64']);
+  w.close();
+});

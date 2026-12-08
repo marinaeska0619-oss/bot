@@ -40,6 +40,8 @@
     skipSolved: true,        // не отвечать дважды на одинаковое задание
     log: [],
     custom: {},              // свои пары «условие → ответ»
+    selectors: {},           // свои CSS-селекторы, если вёрстка изменилась
+    requireDigits: true,     // не отвечать, если в задании нет ни одного числа
     stats: { solved: 0, skipped: 0, errors: 0 },
   };
 
@@ -133,12 +135,28 @@
    * ============================================================== */
 
   const SEL = {
-    // подкручивается под текущую вёрстку Учи.ру через панель «Селекторы»
-    task: '.task, .ex-task, [class*="task-body"], [class*="task_text"], .card, main',
-    option: 'button, [role="button"], .btn, [class*="option"], [class*="answer-item"], [class*="variant"]',
+    // Селекторы подобраны так, чтобы работать «из коробки» и на старом,
+    // и на новом интерфейсе учи.ру. Если вёрстка поменяется — их можно
+    // переопределить в настройках (поле selectorTask/selectorOption).
+    task: [
+      '[class*="task" i]', '[class*="exercise" i]', '[class*="quest" i]', '[class*="problem" i]',
+      '[class*="card" i]', '[class*="title" i]', '[id*="task" i]', '[id*="quest" i]',
+      'h1', 'h2', 'h3', 'legend',
+    ].join(','),
+    option: [
+      'button', '[role="button"]', '[role="radio"]', '[role="option"]', '[role="checkbox"]',
+      '.btn', '[class*="option" i]', '[class*="answer" i]', '[class*="variant" i]',
+      '[class*="choice" i]', '[class*="card" i]', 'li',
+    ].join(','),
     input: 'input[type="text"], input:not([type]), textarea, [contenteditable="true"]',
-    submit: 'button, [role="button"], .btn, [class*="submit"], [class*="check"]',
+    submit: 'button, [role="button"], .btn, [class*="submit" i], [class*="check" i]',
   };
+
+  /** Пользовательские селекторы из настроек (если автоопределение не справилось) */
+  function sel(key) {
+    const custom = (cfg.selectors || {})[key];
+    return custom && String(custom).trim() ? custom : SEL[key];
+  }
 
   const isVisible = (el) => {
     if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
@@ -171,11 +189,30 @@
 
   const alive = (el) => !!el && document.contains(el);
 
-  /** Собрать видимые кнопки-варианты: группы соседних элементов с коротким текстом */
-  function collectOptions() {
-    const nodes = [...document.querySelectorAll(SEL.option)].filter(
-      (el) => isVisible(el) && shortText(el, 60) && !el.closest('.uchi-bot-panel'),
-    );
+  /** Текст кнопки без стрелок и значков: «Дальше →» -> «дальше» */
+  const buttonLabel = (el) =>
+    textOf(el).toLowerCase().replace(/[^a-zа-яё0-9 ]/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  /** «Вариант ответа» — короткий кликабельный блок, а не кнопка управления */
+  const CONTROL_WORDS = /^(далее|дальше|продолжить|ответить|проверить|готово|назад|next|submit|check|отмена|пропустить|начать|старт|выйти|закрыть|меню|профиль|настройки)$/;
+
+  function isOptionNode(el) {
+    if (!isVisible(el)) return false;
+    if (el.closest('.uchi-bot-panel')) return false;
+    const t = textOf(el);
+    if (!t || t.length > 80) return false;
+    if (CONTROL_WORDS.test(t.toLowerCase())) return false;
+    const label = buttonLabel(el);
+    if (CONTROL_WORDS.test(label)) return false;
+    return true;
+  }
+
+  /**
+   * Видимые элементы-варианты. Группируем по общему предку и берём самую
+   * крупную группу из 2–8 элементов — это и есть список ответов.
+   */
+  function collectOptionNodes() {
+    const nodes = [...document.querySelectorAll(sel('option'))].filter(isOptionNode);
     const groups = new Map();
     for (const el of nodes) {
       const parent = el.parentElement;
@@ -187,98 +224,142 @@
     for (const [parent, list] of groups) {
       const uniq = [...new Set(list)];
       if (uniq.length < 2 || uniq.length > 8) continue;
-      const score = uniq.length + (parent.className?.toString().match(/answer|option|variant/i) ? 5 : 0);
-      if (!best || score > best.score) best = { parent, items: uniq, score };
+      // вложенные кнопки внутри варианта не считаем отдельными вариантами
+      const top = uniq.filter((el) => !uniq.some((o) => o !== el && o.contains(el)));
+      if (top.length < 2) continue;
+      const cls = String(parent.className || '');
+      const score =
+        top.length +
+        (/answer|option|variant|choice|card|grid/i.test(cls) ? 6 : 0) +
+        (top.every((el) => /^(button|[a-z]*)$/i.test(el.tagName) || el.getAttribute('role')) ? 1 : 0);
+      if (!best || score > best.score) best = { parent, items: top, score };
     }
     return best ? best.items : [];
   }
 
+  /** Собрать видимые кнопки-варианты (тексты нужны для сверки) */
+  function collectOptions() {
+    return collectOptionNodes();
+  }
+
   function collectInputs() {
-    return [...document.querySelectorAll(SEL.input)].filter(
+    return [...document.querySelectorAll(sel('input'))].filter(
       (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
     );
   }
 
+  /* ---------- распознавание текста задания ---------- */
+
+  const JUNK_EXACT = new Set([
+    'далее', 'дальше', 'продолжить', 'ответить', 'проверить', 'готово', 'назад', 'next',
+    'submit', 'check', 'верно', 'неверно', 'молодец', 'отлично', 'попробуй ещё', 'попробуй еще',
+    'задание', 'задания', 'вопрос', 'задача', 'ответ', 'урок', 'тема', 'начать', 'старт',
+    'пропустить', 'выбрать', 'выберите', 'введите', 'заполните', 'показать', 'скрыть',
+  ]);
+
+  /** Строка похожа на реальный текст задания (а не на номер/кнопку/служебное слово) */
+  function looksLikeTask(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (t.length < 4) return false;
+    if (JUNK_EXACT.has(t.toLowerCase())) return false;
+    // «4», «12)», «№ 3», «1.», «задание 4» — это номера, а не условие
+    if (/^(№|#)?\s*\d{1,3}[.)]?$/.test(t)) return false;
+    if (/^(задание|вопрос|номер|задача)\s*№?\s*\d+$/i.test(t)) return false;
+    const words = t.split(' ').filter((w) => /[a-zа-яё]{2,}/i.test(w));
+    const digits = (t.match(/\d/g) || []).length;
+    // либо есть настоящие слова, либо много цифр (числовое выражение)
+    if (words.length === 0 && digits < 2) return false;
+    if (words.length === 1 && t.length < 6 && digits < 2) return false;
+    return true;
+  }
+
+  /** Собрать текст элемента без текстов вариантов и без кнопок */
+  function coreTextOf(el, optionTexts) {
+    let text = textOf(el);
+    for (const ot of optionTexts) {
+      if (ot.length >= 2) text = text.split(ot).join(' ');
+    }
+    return text.replace(/\s+/g, ' ').trim();
+  }
+
   /**
-   * Текст задания. Логика: ищем «листовые» блоки с заданием (у которых текст
-   * в основном свой, а не в кнопках-вариантах) и выбираем самый насыщенный цифрами.
+   * Текст задания.
+   *
+   * Стратегия:
+   *  1) собираем «кандидатов» — видимые блоки с осмысленным текстом;
+   *  2) отбрасываем номера заданий, кнопки и служебные подписи;
+   *  3) среди оставшихся выбираем самый насыщенный цифрами/вопросами,
+   *     отдавая приоритет блоку, который стоит прямо над вариантами ответа.
    */
   function collectTaskText() {
-    const sel = [
-      '[class*="task" i]', '[class*="exercise" i]', '[class*="quest" i]', '[class*="problem" i]',
-      '[class*="card" i]', '[class*="title" i]', '[id*="task" i]', '[id*="quest" i]',
-      'h1', 'h2', 'h3', 'legend',
-    ].join(',');
-    const blocks = [...document.querySelectorAll(sel)].filter(
+    const optionEls = collectOptionNodes();
+    const optionTexts = optionEls.map(textOf).filter((t) => t && t.length <= 80);
+
+    const raw = [...document.querySelectorAll(sel('task'))].filter(
       (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
     );
 
     const hasDigits = (el) => /\d/.test(textOf(el));
 
-    // «листовые» блоки: внутри них нет другого блока с текстом и цифрами
-    const leafy = blocks.filter(
-      (el) => !blocks.some(
+    // «листовые» блоки: внутри нет другого блока с более полным текстом
+    const leafy = raw.filter(
+      (el) => !raw.some(
         (o) => o !== el && el.contains(o) && hasDigits(o) && textOf(o).length >= 8 && textOf(o) !== textOf(el),
       ),
     );
 
-    const candidates = [];
-    for (const el of leafy) {
-      const text = textOf(el);
-      if (text.length < 8 || text.length > 500) continue;
-
-      // убираем тексты кнопок-вариантов, чтобы не мешали распознаванию
-      let core = text;
-      const optionTexts = [...el.querySelectorAll('button,[role="button"],li')]
-        .filter((b) => shortText(b, 40))
-        .map(textOf)
-        .filter(Boolean)
-        .sort((a, b) => b.length - a.length);
-      for (const ot of optionTexts) core = core.split(ot).join(' ');
-      core = core.replace(/\s+/g, ' ').trim();
-
-      if (core.length < 6 || !/\d/.test(core)) continue;
-
-      const digits = (core.match(/\d/g) || []).length;
-      const score = digits * 3 - core.length / 25 + (ownTextLength(el) > 0 ? 2 : 0);
-      candidates.push({ core, score });
+    // блок-контейнер вариантов: от него считаем «высоту» кандидата
+    let optionBoxTop = Infinity;
+    if (optionEls.length) {
+      const tops = optionEls.map((el) => el.getBoundingClientRect().top).filter((v) => v > 0);
+      if (tops.length) optionBoxTop = Math.min(...tops);
     }
 
-    candidates.sort((a, b) => b.score - a.score);
-    if (candidates.length) return candidates[0].core;
+    const scored = [];
+    for (const el of leafy) {
+      if (el.querySelector(`:scope ${sel('input').split(',').join(', :scope ')}`)) continue;
+      const core = coreTextOf(el, optionTexts);
+      if (!looksLikeTask(core)) continue;
+      if (core.length > 500) continue;
 
-    // текстовые задания без цифр: берём самый «глубокий» блок вопроса без кнопок.
-    // Самый длинный подходит хуже: это часто заголовок всей страницы.
-    const textual = blocks
+      const digits = (core.match(/\d/g) || []).length;
+      const questiony = /[?？]|выбери|вычисли|найди|сколько|чему|реши|сравни|поставь|переведи|напиши|вставь|определи|запиши/i.test(core) ? 6 : 0;
+      const own = ownTextLength(el) > 0 ? 2 : 0;
+      // близость к вариантам: блок, который стоит прямо над ними, — почти всегда условие
+      let proximity = 0;
+      const rect = el.getBoundingClientRect();
+      if (optionBoxTop !== Infinity && rect.top > 0 && rect.top <= optionBoxTop) {
+        proximity = Math.max(0, 8 - (optionBoxTop - rect.top) / 40);
+      }
+      const score = digits * 2.5 + questiony + own + proximity - core.length / 60;
+      scored.push({ core, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    if (scored.length) return scored[0].core;
+
+    // запасной путь: самый крупный текстовый блок страницы без кнопок
+    const textual = raw
       .filter((el) => !el.querySelector('button,[role="button"]'))
-      .filter((el) => !blocks.some((o) => o !== el && el.contains(o) && textOf(o).length >= 8 && textOf(o) !== textOf(el)))
-      .map((el) => textOf(el))
-      .filter((t) => t.length >= 8 && t.length <= 220);
-    // сначала блоки, похожие на вопрос, затем самые «глубокие» (короткие) — заголовок страницы длиннее
-    const questiony = textual.filter((t) => /\?|пишется|выбери|найди|сколько|чему|поставь|переведи/i.test(t));
-    if (questiony.length) return questiony[0];
-    if (textual.length) return textual.slice().sort((a, b) => a.length - b.length)[0];
+      .map((el) => coreTextOf(el, optionTexts))
+      .filter((t) => looksLikeTask(t) && t.length <= 400)
+      .sort((a, b) => b.length - a.length);
+    if (textual.length) return textual[0];
 
-    // последняя попытка — первый листовой блок с цифрами
-    const fallback = blocks.find((el) => /\d/.test(textOf(el)) && textOf(el).length < 300);
-    return fallback ? textOf(fallback) : '';
+    return '';
   }
-
-  /** Текст кнопки без стрелок и значков: «Дальше →» -> «дальше» */
-  const buttonLabel = (el) =>
-    textOf(el).toLowerCase().replace(/[^a-zа-яё0-9 ]/gi, ' ').replace(/\s+/g, ' ').trim();
 
   /** Найти кнопку подтверждения по тексту */
   function findSubmitButton() {
     const words = /^(ответить|проверить|готово|проверить ответ|ответ)$/;
-    return [...document.querySelectorAll(SEL.submit)].find(
+    return [...document.querySelectorAll(sel('submit'))].find(
       (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
     );
   }
 
   function findNextButton() {
     const words = /^(далее|дальше|продолжить|next|следующее|следующая|следующий|дальше по уроку)$/;
-    return [...document.querySelectorAll(SEL.submit)].find(
+    return [...document.querySelectorAll(sel('submit'))].find(
       (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
     );
   }
@@ -364,6 +445,9 @@
     timer: null,
     lastResult: null,
     hintOnly: false,
+    blockedKey: '',
+    blockedUntil: 0,
+    diagnostics: '',
   };
 
   const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
@@ -415,6 +499,14 @@
     }
 
     if (state.attempts.get(key) >= 3) return; // сдаёмся, чтобы не спамить
+    if (state.blockedKey === key && Date.now() < state.blockedUntil) return;
+
+    // этот текст не похож на условие задачи (номер задания, кнопка и т.п.)
+    if (!looksLikeTask(taskText)) {
+      state.lastResult = null;
+      setHint(null, taskText, 'Не нашёл текст задания на странице');
+      return;
+    }
 
     const custom = customAnswer(taskText);
     const options = collectOptions();
@@ -459,8 +551,17 @@
     // по одному заданию не кликаем повторно, пока ждём реакцию страницы
     if (state.pendingKey === key && Date.now() < state.pendingUntil) return;
     if (state.pendingKey === key && Date.now() >= state.pendingUntil) {
-      log('Ответ не дал результата — помечаю задание решённым', 'warn');
-      state.solvedKeys.add(key);
+      // Реакции страницы не было. Раньше здесь задание помечалось решённым,
+      // хотя ответ мог не уйти — теперь честно считаем попытку и пробуем иначе.
+      log('Страница не отреагировала на ответ — пробую ещё раз', 'warn');
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      state.pendingKey = '';
+      state.pendingUntil = 0;
+      if ((state.attempts.get(key) || 0) >= 2) {
+        state.blockedKey = key;
+        state.blockedUntil = Date.now() + 60_000;
+        setHint(null, taskText, 'Не удалось ответить — нажмите «Диагностика страницы»');
+      }
       return;
     }
 
@@ -507,7 +608,14 @@
       return;
     }
 
-    log('Не нашёл ни вариантов, ни полей ввода', 'warn');
+    // Ответить некуда. Раньше бот в этом случае молча помечал задание
+    // решённым — из-за этого пользователь видел «успех» без ответа.
+    state.lastResult = null;
+    state.blockedKey = state.taskKey;
+    state.blockedUntil = Date.now() + 60_000;
+    setHint(null, taskText, 'Не нашёл варианты ответа или поле ввода');
+    log('Не нашёл ни вариантов, ни полей ввода — пропускаю это задание', 'warn');
+    log('Что видит бот — кнопка «Диагностика страницы»', 'warn');
   }
 
   function finishAfterDelay(key, beforeFeedback) {
@@ -593,6 +701,10 @@
   .ubi-log .warn{color:#ffd479}
   .ubi-badge{display:inline-block;padding:1px 6px;border-radius:6px;background:#26303f;color:#9fb0c8;font-size:11px}
   .ubi-stats{display:flex;gap:10px;font-size:12px;color:#9fb0c8;margin-top:6px}
+  .ubi-diag{display:none;margin:8px 0 0;padding:9px 10px;border-radius:9px;background:#0b1119;
+    border:1px solid #22303f;color:#9fb0c8;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+    max-height:190px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+  .ubi-diag.show{display:block}
   `;
   document.documentElement.appendChild(css);
 
@@ -641,6 +753,11 @@
           <button class="ubi-btn" id="ubi-copy">Скопировать</button>
           <button class="ubi-btn" id="ubi-rule">Запомнить ответ</button>
         </div>
+        <div class="ubi-btns">
+          <button class="ubi-btn" id="ubi-diag">Диагностика страницы</button>
+          <button class="ubi-btn" id="ubi-diagcopy">Скопировать диагностику</button>
+        </div>
+        <pre class="ubi-diag" id="ubi-diagout"></pre>
       </div>
 
       <div class="ubi-stats">
@@ -658,6 +775,7 @@
     en: $('ubi-en'), dry: $('ubi-dry'), conf: $('ubi-conf'), int: $('ubi-int'), next: $('ubi-next'),
     task: $('ubi-task'), ans: $('ubi-ans'), meta: $('ubi-meta'),
     solve: $('ubi-solve'), answer: $('ubi-answer'), copy: $('ubi-copy'), rule: $('ubi-rule'),
+    diag: $('ubi-diag'), diagout: $('ubi-diagout'), diagcopy: $('ubi-diagcopy'),
     ok: $('ubi-ok'), err: $('ubi-err'), skip: $('ubi-skip'), log: $('ubi-log'),
   };
 
@@ -745,14 +863,78 @@
     act(solved, options, idx, inputs, keyOf(text));
   });
 
-  els.copy.addEventListener('click', async () => {
-    if (!lastHint?.solved) return;
+  /** Копирование текста в буфер (с запасным путём для http и старых браузеров) */
+  async function copyText(text) {
     try {
-      await navigator.clipboard.writeText(lastHint.solved.answer);
-      log('Ответ скопирован');
+      await navigator.clipboard.writeText(text);
+      return true;
     } catch {
-      log('Буфер обмена недоступен', 'warn');
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+        document.documentElement.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
     }
+  }
+
+  els.copy.addEventListener('click', async () => {
+    const text = lastHint?.solved?.answer || collectTaskText();
+    if (!text) return;
+    const ok = await copyText(text);
+    log(ok ? 'Скопировано — можно вставить в чат' : 'Буфер обмена недоступен', ok ? 'ok' : 'warn');
+  });
+
+  /** Диагностика: что именно бот видит на странице */
+  function buildDiagnostics() {
+    const task = collectTaskText();
+    const options = collectOptionNodes();
+    const inputs = collectInputs();
+    const submit = findSubmitButton();
+    const next = findNextButton();
+    const solved = task ? Solver.solve(task) : null;
+
+    // кандидаты в текст задания — чтобы видеть, что бот отбросил
+    const cands = [...document.querySelectorAll(sel('task'))]
+      .filter((el) => isVisible(el) && !el.closest('.uchi-bot-panel'))
+      .map((el) => ({ t: textOf(el).slice(0, 90), ok: looksLikeTask(coreTextOf(el, [])) }))
+      .slice(0, 12);
+
+    const lines = [];
+    lines.push('URL: ' + location.href.slice(0, 120));
+    lines.push('');
+    lines.push('ЗАДАНИЕ: ' + (task || '— не найдено —'));
+    lines.push('похоже на задание: ' + (looksLikeTask(task) ? 'да' : 'НЕТ'));
+    lines.push('решение: ' + (solved ? `${solved.answer} (${solved.rule}, ${solved.confidence})` : 'не распознано'));
+    lines.push('');
+    lines.push(`ВАРИАНТЫ (${options.length}): ` + (options.map((o) => textOf(o)).join(' | ') || '—'));
+    lines.push(`ПОЛЯ ВВОДА (${inputs.length}): ` + inputs.map((i) => i.tagName.toLowerCase()).join(', '));
+    lines.push(`КНОПКА ОТВЕТА: ${submit ? textOf(submit) : '—'} | ДАЛЕЕ: ${next ? textOf(next) : '—'}`);
+    lines.push('');
+    lines.push('КАНДИДАТЫ В ТЕКСТ ЗАДАНИЯ:');
+    for (const c of cands) lines.push(` ${c.ok ? '✓' : '✗'} ${JSON.stringify(c.t)}`);
+    return lines.join('\n');
+  }
+
+  els.diag.addEventListener('click', () => {
+    const out = buildDiagnostics();
+    state.diagnostics = out;
+    els.diagout.textContent = out;
+    els.diagout.classList.add('show');
+    log('Диагностика собрана — нажмите «Скопировать диагностику»', 'ok');
+  });
+
+  els.diagcopy.addEventListener('click', async () => {
+    const out = state.diagnostics || buildDiagnostics();
+    state.diagnostics = out;
+    const ok = await copyText(out);
+    log(ok ? 'Диагностика скопирована — вставьте её в чат' : 'Не удалось скопировать', ok ? 'ok' : 'warn');
   });
 
   els.rule.addEventListener('click', () => {
@@ -820,7 +1002,13 @@
   });
 
   // отладочный доступ (в консоли браузера): __uchiBot.state / .feedback() / .cfg
-  window.__uchiBot = { state, cfg, feedback, collectOptions, collectTaskText, solveWithOptions, solve: (t) => Solver.solve(t || collectTaskText()) };
+  window.__uchiBot = {
+    state, cfg, feedback, collectOptions, collectTaskText, solveWithOptions,
+    solve: (t) => Solver.solve(t || collectTaskText()),
+    diagnostics: () => buildDiagnostics(),
+    looksLikeTask,
+    saveCfg,
+  };
 
   /**
    * Мост для окна расширения (popup): peek / solve / answer / config / toggle.
