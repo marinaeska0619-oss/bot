@@ -1227,6 +1227,14 @@
     const lines = [];
     lines.push('URL: ' + location.href.slice(0, 120));
     lines.push(`iframe: ${roots.length - 1}, shadow DOM: ${shadows.length}`);
+    const framesSeen = frameTasks();
+    if (roots.length > 1 || framesSeen.length) {
+      lines.push(`фреймов с текстом задания: ${framesSeen.length}`);
+      for (const f of framesSeen) lines.push(` · ${f.taskText.slice(0, 80)}`);
+      if (roots.length > 1 && !framesSeen.length) {
+        lines.push(' ! задание во фрейме, но frames.js не прислал текст — проверьте, что расширение обновлено (⟳)');
+      }
+    }
     lines.push(`карточка задания: ${card ? '<' + card.tagName.toLowerCase() + ' class="' + String(card.className || '').slice(0, 40) + '">' : '— не найдена —'}`);
     for (let i = 1; i < roots.length; i++) {
       const d = roots[i];
