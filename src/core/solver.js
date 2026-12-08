@@ -5,6 +5,9 @@
  */
 import { Q } from './rational.js';
 import { evaluate, checkComparison, tokenize } from './expr.js';
+import { registerInformatics } from './subjects/informatics.js';
+import { registerRussian } from './subjects/russian.js';
+import { registerEnglish, isEnglishTask } from './subjects/english.js';
 
 /* ------------------------------------------------------------------ */
 /* Нормализация                                                        */
@@ -579,6 +582,13 @@ rule('sequence', (t) => /(продолжи|закономерн|последов
 /* Публичное API                                                       */
 /* ------------------------------------------------------------------ */
 
+/* --- Предметы: информатика, русский, английский --- */
+// Регистрируем после математики: если текст явно про другой предмет,
+// математические правила всё равно не сработают (нет подходящих чисел/слов).
+registerInformatics(rule);
+registerRussian(rule);
+registerEnglish(rule);
+
 /**
  * Решить задание по тексту.
  * @param {string} text — условие карточки
@@ -588,7 +598,32 @@ export { linearize, splitTopLevelEq };
 export function solve(text) {
   const t = norm(text);
   if (!t) return null;
-  for (const r of rules) {
+
+  // Признаки «не математического» задания: тогда предметные правила идут первыми.
+  const subjectSignal =
+    /счислени|систем[аы]\s+счислени|байт|бит|мб|кб|гб|мощность\s+алфавита|логик|истина|ложь|алгоритм/.test(t) ||
+    /слог|букв|звук|часть\s+речи|пишется|ударени|перенос|мягк\w+\s+знак|падеж|склонени|спряжени|орфограмм|корень|приставк|суффикс/.test(t);
+  const english = isEnglishTask(t) && /[a-z]{3,}/.test(t);
+
+  const SUBJECT = new Set([
+    'num_base', 'info_units', 'transfer_time', 'logic', 'algo_trace', 'bits_power',
+    'ru_count', 'ru_stress', 'ru_sounds_cmp', 'ru_pos', 'ru_orthogram_choice',
+    'ru_soft_sign', 'ru_hyphen', 'ru_ne_glagol',
+  ]);
+
+  const priority = (r) => {
+    if (r.name === 'arithmetic') return 100;          // слабое правило — всегда последним
+    if (english && r.name.startsWith('en_')) return 0;
+    if (subjectSignal && (SUBJECT.has(r.name) || r.name.startsWith('ru_'))) return 0;
+    return 10;
+  };
+
+  const order = [...rules]
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => priority(a.r) - priority(b.r) || a.i - b.i)
+    .map((x) => x.r);
+
+  for (const r of order) {
     let hit = false;
     try {
       hit = r.test(t);
@@ -629,17 +664,44 @@ export function pickOption(answerObj, options) {
   };
 
   if (!answerObj) return -1;
-  const want = [answerObj.answer, ...(answerObj.alt || [])].map((x) => norm(x));
-  const answerNum = firstNumber(answerObj.answer);
 
+  // 0) точное совпадение с сохранением регистра — важно для ударений («звонИт»)
+  for (let i = 0; i < opts.length; i++) {
+    if (String(opts[i]).replace(/\s+/g, '') === String(answerObj.answer).replace(/\s+/g, '')) return i;
+  }
+
+  // 1) точное совпадение (без учёта регистра, «ё» и пробелов)
+  const want = [answerObj.answer, ...(answerObj.alt || [])].map((x) => norm(x));
+  for (let i = 0; i < opts.length; i++) {
+    if (want.includes(norm(opts[i]))) return i;
+  }
+
+  // 2) сравнение по числу: «60 км/ч» = «60», «1,5 кг» = «1,5»
+  const answerNum = firstNumber(answerObj.answer);
+  if (answerNum) {
+    for (let i = 0; i < opts.length; i++) {
+      const candidate = firstNumber(opts[i]);
+      if (candidate && candidate.eq(answerNum)) return i;
+    }
+  }
+
+  // 3) ударение: «звонИт» = «звонит» (регистр букв — это и есть ответ)
+  const plain = (s) => norm(s).replace(/\s+/g, '');
+  const target = plain(answerObj.answer);
+  if (target) {
+    for (let i = 0; i < opts.length; i++) {
+      if (plain(opts[i]) === target) return i;
+    }
+  }
+
+  // 4) нечёткое: «да»/«верно»/«делится», «неверно»/«нет»
   let fuzzy = -1;
   for (let i = 0; i < opts.length; i++) {
     const n = norm(opts[i]);
-    if (want.includes(n)) return i;
-    // «да/верно/делится» — синонимы
-    if (fuzzy === -1 && n && want.some((w) => w && (n.startsWith(w) || w.startsWith(n)))) fuzzy = i;
-    const candidate = firstNumber(opts[i]);
-    if (answerNum && candidate && candidate.eq(answerNum)) return i;
+    if (!n) continue;
+    if (want.some((w) => w && w.length > 1 && (n.startsWith(w) || w.startsWith(n)))) {
+      if (fuzzy === -1) fuzzy = i;
+    }
   }
   return fuzzy;
 }

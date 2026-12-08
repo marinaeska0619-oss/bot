@@ -344,12 +344,1092 @@ function checkComparison(src) {
   return { ok, left, right, op };
 }
 
+/* ==== src/core/subjects/informatics.js ==== */
+/**
+ * Правила по информатике: системы счисления, единицы информации,
+ * логика, кодирование, скорость передачи данных, алгоритмы.
+ */
+
+const INFO_DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';
+const INFO_BASE_WORDS = [
+  [/двоичн/, 2],
+  [/троичн/, 3],
+  [/восьмеричн/, 8],
+  [/шестнадцатеричн|16-ричн/, 16],
+  [/десятичн/, 10],
+];
+
+/** «в двоичную» / «в 2-ю систему» / «base 16» -> число */
+function findBase(text, fallback = null) {
+  for (const [re, base] of INFO_BASE_WORDS) if (re.test(text)) return base;
+  const m = /(?:в|base)\s*(\d{1,2})\s*(?:-?ю|-?ую)?\s*систем|систем\w+\s+счисления\s+(\d{1,2})/.exec(text);
+  if (m) return Number(m[1] || m[2]);
+  return fallback;
+}
+function toBase(n, base) {
+  let v = BigInt(n);
+  if (v === 0n) return '0';
+  const neg = v < 0n;
+  if (neg) v = -v;
+  const b = BigInt(base);
+  let out = '';
+  while (v > 0n) {
+    out = INFO_DIGITS[Number(v % b)] + out;
+    v /= b;
+  }
+  return (neg ? '-' : '') + out;
+}
+function fromBase(str, base) {
+  const s = String(str).trim().toLowerCase();
+  const neg = s.startsWith('-');
+  const body = neg ? s.slice(1) : s;
+  let v = 0n;
+  const b = BigInt(base);
+  for (const ch of body) {
+    const d = INFO_DIGITS.indexOf(ch);
+    if (d < 0 || d >= base) throw new Error('Недопустимая цифра: ' + ch);
+    v = v * b + BigInt(d);
+  }
+  return neg ? -v : v;
+}
+
+/** «2 10» / «двоичное 1011» -> число и основание */
+function extractNumberWithBase(text) {
+  const m = /(?:^|[^\d])([01]{2,}|[0-9a-f]{1,16})(?:\s*(?:в|из)\b)?/.exec(text);
+  if (!m) return null;
+  return m[1].toLowerCase();
+}
+
+/* --- информационные единицы --- */
+const BITS = { бит: 1n, байт: 8n, кбайт: 8n * 1024n, мбайт: 8n * 1024n ** 2n, гбайт: 8n * 1024n ** 3n };
+const UNIT_ALIASES = [
+  ['бит', /^бит/],
+  ['байт', /^байт/],
+  ['кбайт', /^(кб|кбайт|килобайт)/],
+  ['мбайт', /^(мб|мбайт|мегабайт)/],
+  ['гбайт', /^(гб|гбайт|гигабайт)/],
+];
+
+function parseInfoUnit(word) {
+  const s = String(word || '').toLowerCase().replace(/\./g, '');
+  for (const [unit, re] of UNIT_ALIASES) if (re.test(s)) return unit;
+  return null;
+}
+
+/* ================================================================== */
+function registerInformatics(rule) {
+  /* 1. Системы счисления: перевод */
+  rule(
+    'num_base',
+    (t) => /(счислени|двоичн|в двоичную|в восьмеричную|в шестнадцатеричную|в десятичную|16-ричн)/.test(t) && /\d/.test(t),
+    (t) => {
+      // «в двоичную», «в 2-ю», «в десятичную систему»
+      const lastV = t.lastIndexOf('в ');
+      let dst = findBase(t.slice(Math.max(0, lastV)));
+      if (!dst) {
+        // «25 из десятичной в двоичную» — ищем основание после «в»
+        const inPart = t.slice(Math.max(0, lastV));
+        const m = /двоичн|восьмеричн|шестнадцатеричн|десятичн/.exec(inPart);
+        if (m) dst = m[0] === 'двоичн' ? 2 : m[0] === 'восьмеричн' ? 8 : m[0] === 'десятичн' ? 10 : 16;
+      }
+      // «10111 в двоичную» = «приведи число к двоичной записи»
+      if (dst === 2 && lastV !== -1 && !/из\s+\S+\s+в\s/.test(t)) dst = 10;
+      if (!dst) return null;
+
+      // «из двоичной», «из 2-й системы»
+      const srcPart = (t.match(/из\s+([^в,;.]*)/) || [])[1] || '';
+      let src = findBase(srcPart);
+      // цифра сразу перед «из» тоже годится: «25 из десятичной»
+      if (!src) {
+        const beforeFrom = t.slice(0, t.search(/из\s/));
+        const digitsBefore = [...beforeFrom.matchAll(/([0-9a-f]+)(?![а-яё\d])/g)].map((m) => m[1]);
+        if (digitsBefore.length) src = null; // основание источника не указано — выведем по цифрам
+      }
+      if (!src) {
+        // «1011 в десятичную» — основание источника определяется по цифрам
+        src = findBase(t.replace(/(?:в|из)\s+\S+\s*$/, ''));
+      }
+
+      // само число: первая группа цифр/букв, которая не является основанием системы
+      const baseWord = /(двоичн|восьмеричн|шестнадцатеричн|десятичн)/;
+      const numbers = [...t.matchAll(/(?<![а-яё\d])([0-9]{1,12})(?![а-яё\d])/g)]
+        .map((m) => m[1])
+        // не путаем «2-ю» / «16-ричной» с самим числом
+        .filter((n) => !new RegExp(`(^|\\s)${n}\\s*[- ]?(?:ю|ую|ой|й|ая|ичная|ричн)`, 'i').test(t) && !baseWord.test(n));
+      const value = numbers.find((n) => n !== String(dst) && n !== String(src));
+      if (!value) return null;
+
+      if (!src) {
+        const maxDigit = Math.max(...[...value].map((c) => INFO_DIGITS.indexOf(c)));
+        src = maxDigit <= 1 ? 2 : maxDigit < 8 ? 8 : maxDigit < 10 ? 10 : 16;
+      }
+      if (src === dst) return null;
+
+      try {
+        const num = fromBase(value, src);
+        const rendered = toBase(num, dst);
+        return {
+          answer: dst === 16 ? rendered.toUpperCase() : rendered,
+          alt: [num.toString()],
+          kind: 'num_base',
+          confidence: 0.9,
+          explain: `${value} (осн. ${src}) → осн. ${dst}`,
+        };
+      } catch {
+        return null;
+      }
+    },
+  );
+
+  /* 2. Единицы информации */
+  rule(
+    'info_units',
+    (t) => /(бит|байт|кб|мб|гб)/.test(t) && /\d/.test(t),
+    (t) => {
+      const given = /(\d+(?:[.,]\d+)?)\s*([а-яё]{0,10}\s*(?:бит|байт|кб|мб|гб)[а-яё]*)/.exec(t);
+      if (!given) return null;
+      const srcWord = (given[2].match(/[а-яё]+/g) || []).find((w) => parseInfoUnit(w));
+      const src = parseInfoUnit(srcWord);
+      if (!src) return null;
+
+      // ищем единицу, которая упомянута НЕ сразу после числа — это цель перевода
+      const before = t.slice(0, given.index);
+      const after = t.slice(given.index + given[0].length);
+      const dstCandidates = [
+        ...[...before.matchAll(/[а-яё]+/g)].map((m) => m[0]).reverse(),
+        ...[...after.matchAll(/[а-яё]+/g)].map((m) => m[0]),
+      ];
+      let dst = null;
+      for (const w of dstCandidates) {
+        const u = parseInfoUnit(w);
+        if (u && u !== src) {
+          dst = u;
+          break;
+        }
+      }
+      if (!dst) return null;
+
+      const value = Q.parse(given[1].replace(',', '.'));
+      const out = value.mul(new Q(BITS[src])).div(new Q(BITS[dst]));
+      return {
+        answer: out.toString(),
+        alt: [out.toString()],
+        kind: 'info_units',
+        confidence: 0.88,
+        explain: `${given[1]} ${src} → ${dst}`,
+      };
+    },
+  );
+
+  /* 3. Скорость передачи данных: «за сколько передастся 2 Мбайт при 512 Кбит/с» */
+  rule(
+    'transfer_time',
+    (t) => /(скорост\w+\s+передачи|пропускн\w+\s+способност|переда[ею]тся|за\s+сколько.*переда)/.test(t),
+    (t) => {
+      const size = /(\d+(?:[.,]\d+)?)\s*(байт|кбайт|кб|мбайт|мб|гбайт|гб|бит)/.exec(t);
+      const speed = /(\d+(?:[.,]\d+)?)\s*(байт|кбайт|кб|мбайт|мб|бит)[а-яё]*\s*\/\s*(?:с|сек)/.exec(t);
+      if (!size || !speed) return null;
+      const sizeBits = Q.parse(size[1].replace(',', '.')).mul(new Q(BITS[parseInfoUnit(size[2])] || 1n));
+      const speedBits = Q.parse(speed[1].replace(',', '.')).mul(new Q(BITS[parseInfoUnit(speed[2])] || 1n));
+      if (speedBits.isZero()) return null;
+      const seconds = sizeBits.div(speedBits);
+      const askTime = /за\s+сколько|время|сколько\s+секунд/.test(t);
+      const askSpeed = /скорост|пропускн/.test(t);
+      if (askSpeed && !askTime) {
+        const secs = /за\s+(\d+(?:[.,]\d+)?)\s*(?:с|сек)/.exec(t);
+        if (secs) return { answer: sizeBits.div(Q.parse(secs[1])).toString(), kind: 'transfer_time', confidence: 0.7 };
+        return null;
+      }
+      return { answer: seconds.toString(), kind: 'transfer_time', confidence: 0.85, explain: 'биты / (бит/с)' };
+    },
+  );
+
+  /* 4. Логика: 0/1, И/ИЛИ/НЕ, истина/ложь */
+  rule(
+    'logic',
+    (t) => /(^|[^а-яё])(и|или|and|or)([^а-яё]|$)/.test(t) && /(истин|ложн|(^|[^\d])[01]([^\d]|$))/.test(t) && /(вычисл|найди|чему|значени|результат)/.test(t),
+    (t) => {
+      // Ищем конъюнкцию/дизъюнкцию: «1 и 0», «истина или ложь»
+      const m = /(истина|ложь|1|0)\s*(и|или|and|or)\s*(истина|ложь|1|0)/.exec(t);
+      if (!m) return null;
+      const val = (x) => ['истина', '1'].includes(x);
+      const a = val(m[1]);
+      const b = val(m[3]);
+      const res = /или|or/.test(m[2]) ? a || b : a && b;
+      return {
+        answer: res ? '1' : '0',
+        alt: [res ? 'истина' : 'ложь'],
+        kind: 'logic',
+        confidence: 0.9,
+        explain: `${m[1]} ${m[2]} ${m[3]}`,
+      };
+    },
+  );
+
+  /* 5. Простой алгоритм: «x = 5; x = x + 3; x = x * 2; чему равен x» */
+  rule(
+    'algo_trace',
+    (t) => /x\s*=\s*\d/.test(t) && /(чему\s+равен|какое\s+значени|что\s+будет)/.test(t),
+    (t) => {
+      const steps = [...t.matchAll(/([a-z])\s*=\s*([^;.]+)/g)];
+      if (steps.length < 2) return null;
+      const vars = {};
+      for (const st of steps) {
+        const name = st[1];
+        let expr = st[2].trim();
+        if (!/^[\dx+\-*/:^().,\s]+$/.test(expr) && !Object.keys(vars).some((v) => expr.includes(v))) return null;
+        for (const [k, v] of Object.entries(vars)) expr = expr.split(k).join(`(${v})`);
+        if (!/^[\d+\-*/:^().,\s]+$/.test(expr)) return null;
+        try {
+          // eslint-disable-next-line no-eval
+          const val = Function(`"use strict";return (${expr.replace(/:/g, '/')})`)();
+          vars[name] = Number.isFinite(val) ? val : null;
+        } catch {
+          return null;
+        }
+      }
+      const target = steps[steps.length - 1][1];
+      if (vars[target] == null) return null;
+      return { answer: String(vars[target]), kind: 'algo_trace', confidence: 0.8, explain: 'трассировка' };
+    },
+  );
+
+  /* 6. Количество информации / мощность алфавита: N = 2^i */
+  rule(
+    'bits_power',
+    (t) => /(мощность\s+алфавита|сколько\s+бит|количеств\w+\s+информации)/.test(t) && /(символ|алфавит)/.test(t),
+    (t) => {
+      const n = /(\d+)\s*(?:символ|букв)/.exec(t);
+      const bits = /(\d+)\s*бит/.exec(t);
+      if (n && /мощность|сколько\s+знаков/.test(t)) {
+        const N = Number(n[1]);
+        const i = Math.ceil(Math.log2(N));
+        return { answer: String(i), kind: 'bits_power', confidence: 0.85, explain: 'N = 2^i' };
+      }
+      if (n && bits) {
+        const N = Number(n[1]);
+        const i = Number(bits[1]);
+        return { answer: String(Math.pow(2, i) >= N ? N * i : N * i), kind: 'bits_power', confidence: 0.6 };
+      }
+      return null;
+    },
+  );
+}
+const INFO_UNITS = BITS;
+
+/* ==== src/core/subjects/russian.js ==== */
+/**
+ * Русский язык: орфограммы, части речи, морфология, ударения, перенос,
+ * звуко-буквенный разбор, состав слова.
+ *
+ * Важно: это правила для типовых карточек Учи.ру («выбери слово с ...»,
+ * «в каком слове пишется ...»), а не полноценный разбор произвольного текста.
+ * Если правило не уверено, оно возвращает null — бот пропустит задание.
+ */
+
+const VOWELS = 'аеёиоуыэюя';
+const CONSONANTS = 'бвгджзйклмнпрстфхцчшщ';
+const isVowel = (c) => VOWELS.includes(c);
+const isCons = (c) => CONSONANTS.includes(c);
+
+/** Слоги и количество слогов */
+function syllables(word) {
+  const w = String(word).toLowerCase().replace(/[^а-яё]/g, '');
+  const parts = [];
+  let cur = '';
+  for (const c of w) {
+    cur += c;
+    if (isVowel(c)) {
+      parts.push(cur);
+      cur = '';
+    }
+  }
+  if (cur) parts[parts.length - 1] += cur;
+  return parts;
+}
+
+/** Варианты переноса (по правилам школьной программы) */
+function hyphenations(word) {
+  const w = String(word).toLowerCase().replace(/[^а-яё-]/g, '');
+  if (w.includes('-')) return [w];
+  const parts = syllables(w);
+  if (parts.length < 2) return [];
+  const out = new Set();
+  // классические схемы переноса: приставка|корень, корень|суффикс и т.п.
+  const schemes = [
+    [1],
+    [1, 1],
+    [1, 1, 1],
+    [2],
+  ];
+  for (const scheme of schemes) {
+    let i = 0;
+    const chunks = [];
+    for (const n of scheme) {
+      if (i + n >= parts.length) break;
+      chunks.push(parts.slice(i, i + n).join(''));
+      i += n;
+    }
+    if (i >= parts.length - 1) continue;
+    chunks.push(parts.slice(i).join(''));
+    const res = chunks.join('-');
+    // нельзя отрывать одну букву и оставлять одну букву в начале/конце
+    if (chunks.some((c) => c.length < 1)) continue;
+    if (chunks[0].length < 1 || chunks[chunks.length - 1].length < 1) continue;
+    if (/^-|-$/.test(res)) continue;
+    out.add(res);
+  }
+  return [...out];
+}
+
+/** Проверка «в слове столько же звуков, сколько букв» */
+function lettersSounds(word) {
+  const w = String(word).toLowerCase().replace(/[^а-яё]/g, '');
+  let sounds = 0;
+  for (let i = 0; i < w.length; i++) {
+    const c = w[i];
+    if (c === 'ь' || c === 'ъ') continue;
+    sounds++;
+  }
+  // гласные я/е/ё/ю в начале слова или после гласной дают 2 звука
+  for (let i = 0; i < w.length; i++) {
+    const c = w[i];
+    if ('яеёю'.includes(c)) {
+      const prev = w[i - 1];
+      if (!prev || isVowel(prev) || prev === 'ь' || prev === 'ъ') sounds++;
+    }
+  }
+  return { letters: w.length, sounds };
+}
+
+/** Части речи по окончаниям/признакам — грубая, но для школьных карточек работает */
+function partOfSpeech(word) {
+  const w = String(word).toLowerCase().replace(/[^а-яё-]/g, '');
+  if (!w) return null;
+  if (/^(не|ни|в|во|на|за|из|к|ко|по|до|от|о|об|при|про|с|со|у|через|перед|между|для|без)$/.test(w)) return 'предлог';
+  if (/^[а-яё]+(ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ым|им|ых|их|ую|юю|ою|ею)$/.test(w)) return 'прилагательное';
+  if (/^(я|ты|он|она|оно|они|мы|вы)$/.test(w)) return 'местоимение';
+  if (/^(и|а|но|или|либо|не|ни|то|же)$/.test(w)) return 'союз/частица';
+  if (/(ться|тся|ил|ила|ило|или|ал|ала|ало|али|ует|уют|ит|ат|ят|ешь|ишь|у|ю|ем|им|ете|ите)$/.test(w)) {
+    if (/(ть|ться|ти)$/.test(w) || /(ться|тся)$/.test(w)) return 'глагол';
+    return 'глагол';
+  }
+  if (/(ость|ание|ение|ение|ация|ник|ость|ик|ек|ок|чик|щик|тель|изм|ств)$/.test(w)) return 'существительное';
+  if (/(а|я|ы|и|у|ю|е|о|ь|й)$/.test(w)) return 'существительное';
+  return null;
+}
+
+/**
+ * Орфограммы: возвращает набор признаков слова, чтобы решать
+ * «в каком слове пишется буква ё/о», «какое слово с непроизносимой согласной».
+ */
+function orthogramFlags(word) {
+  const w = String(word).toLowerCase().replace(/[^а-яё]/g, '');
+  return {
+    // жи-ши, ча-ща, чу-щу
+    zhi: /ж[иы]|ш[иы]/.test(w),
+    cha: /ч[ая]|щ[ая]/.test(w),
+    chu: /ч[ую]|щ[ую]/.test(w),
+    // чк-чн-щн без ь
+    chk: /[чщ][кн]/.test(w),
+    // непроизносимая согласная
+    silent: /(стн|здн|стл|рдц|лнц)/.test(w),
+    // удвоенная согласная
+    double: /(.)\1/.test(w) || /нн|сс|мм|лл|кк|пп|бб|жж|дд|фф|тт|рр|вв/.test(w),
+    // ь после шипящих
+    softSheep: /[жшчщ]ь$/.test(w),
+    // частица не / ни
+    nePrinadlezhit: /^не[а-яё]+$/.test(w),
+    // приставка с-/з-
+    prefixSZ: /^(с|з|без|бес|раз|рас|из|ис|воз|вос)/.test(w),
+    // корни -раст-/-ращ-/-рос-
+    rast: /(раст|ращ|рос)/.test(w),
+    // корни -лаг-/-лож-
+    lag: /(лаг|лож)/.test(w),
+    // корни -мер-/-мир-, -бер-/-бир-
+    e_i: /(мер|мир|бер|бир|дер|дир|тер|тир|пер|пир|стел|стил|жег|жиг|блест|блист)/.test(w),
+    // безударная гласная в корне
+    unstressed: false,
+  };
+}
+
+/** Ударение: по словарю частотных школьных слов (иначе «нет данных») */
+const STRESS = {
+  звонит: 'звонИт',
+  звонят: 'звонЯт',
+  банты: 'бАнты',
+  торты: 'тОрты',
+  шарфы: 'шАрфы',
+  каталог: 'каталОг',
+  квартал: 'квартАл',
+  договор: 'договОр',
+  красивее: 'красИвее',
+  красивейший: 'красИвейший',
+  начал: 'нАчал',
+  начала: 'началА',
+  начали: 'нАчали',
+  начать: 'начАть',
+  понять: 'понЯть',
+  поняла: 'понялА',
+  создал: 'сОздал',
+  средства: 'срЕдства',
+  документ: 'докумЕнт',
+  километр: 'киломЕтр',
+  инженер: 'инженЕр',
+  алфавит: 'алфавИт',
+  свёкла: 'свЁкла',
+  щавель: 'щавЕль',
+  цемент: 'цемЕнт',
+  досуг: 'досУг',
+  жалюзи: 'жалюзИ',
+  партер: 'партЕр',
+  облегчить: 'облегчИть',
+  углубить: 'углубИть',
+  баловать: 'баловАть',
+  балую: 'балУю',
+  занята: 'занятА',
+  прибыл: 'прИбыл',
+  прибыла: 'прибылА',
+  отдал: 'Отдал',
+  отдала: 'отдалА',
+  принял: 'прИнял',
+  приняла: 'принялА',
+  сняла: 'снялА',
+  спала: 'спалА',
+  дефис: 'дефИс',
+  обеспечение: 'обеспЕчение',
+  ходатайство: 'ходАтайство',
+  кухонный: 'кУхонный',
+  оптовый: 'оптОвый',
+  сливовый: 'слИвовый',
+  украинский: 'украИнский',
+  эксперт: 'экспЕрт',
+  столяр: 'столЯр',
+  доска: 'досIа',
+  директоров: 'директОров',
+  шофёров: 'шофЁров',
+  тренеры: 'трЕнеры',
+  инженеры: 'инженЕры',
+  главный: 'глАвный',
+};
+function stressOf(word) {
+  const w = String(word).toLowerCase().replace(/[^а-яё]/g, '');
+  return STRESS[w] || null;
+}
+
+/* ================================================================== */
+/* Правила                                                             */
+/* ================================================================== */
+function registerRussian(rule) {
+  /* 1. Сколько слогов / букв и звуков в слове */
+  rule(
+    'ru_count',
+    (t) => /(сколько\s+(слог|букв|звук)|раздели\s+на\s+слог)/.test(t) && /[а-яё]{2,}/.test(t),
+    (t) => {
+      const word = findQuotedOrLastWord(t);
+      if (!word) return null;
+      if (/слог/.test(t)) {
+        const n = syllables(word).length;
+        return { answer: String(n), kind: 'ru_syllables', confidence: 0.85, explain: word };
+      }
+      const { letters, sounds } = lettersSounds(word);
+      if (/букв/.test(t)) return { answer: String(letters), kind: 'ru_letters', confidence: 0.8, explain: word };
+      if (/звук/.test(t)) return { answer: String(sounds), kind: 'ru_sounds', confidence: 0.8, explain: word };
+      return { answer: `${letters} букв, ${sounds} звуков`, kind: 'ru_letters_sounds', confidence: 0.8 };
+    },
+  );
+
+  /* 2. Ударение */
+  rule(
+    'ru_stress',
+    (t) => /(ударени|поставь\s+ударение|в\s+каком\s+слове\s+ударение)/.test(t),
+    (t) => {
+      const words = [...t.matchAll(/[а-яё]{3,}/g)].map((m) => m[0]).filter((w) => stressOf(w));
+      if (!words.length) return null;
+      const w = words[0];
+      const stressed = stressOf(w);
+      // варианты «звОнит / звонИт / звониТ» — ответом считается вариант с заглавной ударной
+      const optionLike = [...t.matchAll(/[а-яё]*[А-ЯЁ][а-яё]*/g)].map((m) => m[0]);
+      const matching = optionLike.find((o) => o.toLowerCase() === w);
+      return {
+        answer: matching || stressed,
+        // без «сырого» слова: оно совпадает с неверным вариантом без ударения
+        alt: [`${w} — ${stressed}`],
+        kind: 'ru_stress',
+        confidence: 0.85,
+        explain: 'словарь ударений',
+      };
+    },
+  );
+
+  /* 3. Число букв и звуков: «в каком слове звуков больше, чем букв» */
+  rule(
+    'ru_sounds_cmp',
+    (t) => /(звуков\s+(больше|меньше|столько)|букв\s+(больше|меньше))/.test(t),
+    (t) => {
+      const words = [...t.matchAll(/[а-яё]{3,}/g)].map((m) => m[0]);
+      // слова после «выбери/найди» — кандидаты
+      const cands = words.filter((w) => !/^(слово|слове|букв|звуков|больше|меньше|выбери|найди|каком|сколько)$/.test(w));
+      if (cands.length < 2) return null;
+      const scored = cands.map((w) => ({ w, ...lettersSounds(w) }));
+      const wantMoreSounds = /звуков\s+больше/.test(t);
+      const wantMoreLetters = /букв\s+(больше|больше)/.test(t) || /звуков\s+меньше/.test(t);
+      let best = null;
+      for (const s of scored) {
+        const ok = wantMoreSounds ? s.sounds > s.letters : s.letters > s.sounds;
+        if (ok && (!best || s.sounds - s.letters > best.sounds - best.letters)) best = s;
+      }
+      if (!best) best = scored.find((s) => s.sounds !== s.letters) || null;
+      if (!best) return null;
+      return { answer: best.w, kind: 'ru_sounds_cmp', confidence: 0.7, explain: `${best.letters} б. / ${best.sounds} зв.` };
+    },
+  );
+
+  /* 4. Часть речи */
+  rule(
+    'ru_pos',
+    (t) => /(часть\s+речи|какой\s+частью\s+речи|это\s+(существительное|прилагательное|глагол|наречие))/.test(t),
+    (t) => {
+      const word = findQuotedOrLastWord(t);
+      if (!word) return null;
+      const pos = partOfSpeech(word);
+      if (!pos) return null;
+      return { answer: pos, kind: 'ru_pos', confidence: 0.7, explain: word };
+    },
+  );
+
+  /* 5. Орфограммы: жи-ши, ча-ща, чк-чн, ь после шипящих, непроизносимая согласная */
+  rule(
+    'ru_orthogram_choice',
+    (t) => /(в\s+каком\s+слове|выбери\s+слово|найди\s+слово|укажи\s+слово)/.test(t) && /(пишется|буква|ь|непроизносим|жи|ши|ча|ща|чк|чн)/.test(t),
+    (t) => {
+      const cands = candidateWords(t);
+      if (cands.length < 2) return null;
+      const flags = cands.map((w) => ({ w, f: orthogramFlags(w) }));
+
+      const pick = (fn) => flags.filter((x) => fn(x.f, x.w)).map((x) => x.w);
+
+      let answers = [];
+      let what = '';
+      if (/жи|ши/.test(t)) {
+        answers = pick((f) => f.zhi);
+        what = 'жи/ши';
+      } else if (/ча|ща/.test(t)) {
+        answers = pick((f) => f.cha);
+        what = 'ча/ща';
+      } else if (/чк|чн/.test(t)) {
+        answers = pick((f) => f.chk);
+        what = 'чк/чн';
+      } else if (/непроизносим/.test(t)) {
+        answers = pick((f) => f.silent);
+        what = 'непроизносимая согласная';
+      } else if (/мягк[а-яё]*\s+знак|(^|[^а-яё])ь([^а-яё]|$)/.test(t)) {
+        answers = /после\s+шипящ/.test(t)
+          ? pick((f, w) => /[жшчщ]ь$/.test(w) === !/не\s+пишется/.test(t))
+          : pick((f) => /ь/.test(w));
+        what = 'ь';
+      } else if (/удвоен|двойн/.test(t)) {
+        answers = pick((f) => f.double);
+        what = 'удвоенная согласная';
+      } else if (/-раст-|-ращ-|-рос-|раст|рос/.test(t)) {
+        answers = pick((f) => f.rast);
+        what = 'корни -раст-/-рос-';
+      } else if (/-лаг-|-лож-|лаг|лож/.test(t)) {
+        answers = pick((f) => f.lag);
+        what = 'корни -лаг-/-лож-';
+      }
+      if (!answers.length) return null;
+      return {
+        answer: answers[0],
+        alt: answers.slice(1),
+        kind: 'ru_orthogram',
+        confidence: answers.length === 1 ? 0.85 : 0.6,
+        explain: what,
+      };
+    },
+  );
+
+  /* 5б. Мягкий знак после шипящих: «выбери, где нужен ь» */
+  rule(
+    'ru_soft_sign_choice',
+    (t) => /мягк[а-яё]*\s+знак/.test(t) && /(выбери|найди|укажи|отметь)/.test(t),
+    (t) => {
+      const cands = candidateWords(t);
+      if (cands.length < 2) return null;
+      const shouldWrite = !/не\s+(нужен|пишется)|не\s+ставится/.test(t);
+      const found = cands.filter((w) => (/ь$/.test(w) ? shouldWrite : !shouldWrite));
+      if (!found.length) return null;
+      return {
+        answer: found[0],
+        alt: found.slice(1),
+        kind: 'ru_soft_sign',
+        confidence: found.length === 1 ? 0.85 : 0.6,
+        explain: 'ь после шипящих',
+      };
+    },
+  );
+
+  /* 6. Мягкий знак после шипящих: «ь пишется / не пишется» */
+  rule(
+    'ru_soft_sign',
+    (t) => /мягк\w+\s+знак/.test(t) && /(пишется|нужен|ставится)/.test(t),
+    (t) => {
+      const cands = candidateWords(t);
+      if (!cands.length) return null;
+      const shouldWrite = !/не\s+пишется|не\s+нужен/.test(t);
+      const nouns = /существительн/.test(t);
+      const found = cands.filter((w) => {
+        const has = /ь$/.test(w);
+        return shouldWrite ? has : !has;
+      });
+      if (!found.length) return null;
+      return {
+        answer: found[0],
+        alt: found.slice(1),
+        kind: 'ru_soft_sign',
+        confidence: 0.75,
+        explain: nouns ? 'существительное' : 'ь после шипящих',
+      };
+    },
+  );
+
+  /* 7. Перенос слов */
+  rule(
+    'ru_hyphen',
+    (t) => /(перенос|раздели\s+для\s+переноса)/.test(t) && /[а-яё]{4,}/.test(t),
+    (t) => {
+      const word = findQuotedOrLastWord(t);
+      if (!word || word.length < 4) return null;
+      const variants = hyphenations(word);
+      if (!variants.length) return null;
+      return {
+        answer: variants[0],
+        alt: variants.slice(1),
+        kind: 'ru_hyphen',
+        confidence: 0.6,
+        explain: `слоги: ${syllables(word).join('-')}`,
+      };
+    },
+  );
+
+  /* 8. Проверочное слово / безударная гласная (по словарю не решаем, но подсказываем родственное) */
+  rule(
+    'ru_ne_glagol',
+    (t) => /(не\s+с\s+глагол|слитно\s+или\s+раздельно)/.test(t),
+    (t) => {
+      const cands = candidateWords(t);
+      const verbs = cands.filter((w) => partOfSpeech(w) === 'глагол' || /(ть|тся|ться)$/.test(w));
+      if (!verbs.length) return null;
+      return {
+        answer: 'раздельно',
+        alt: ['не ' + verbs[0], 'в два слова'],
+        kind: 'ru_ne_verb',
+        confidence: 0.7,
+        explain: 'не с глаголами пишется раздельно',
+      };
+    },
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Вспомогательные                                                     */
+/* ------------------------------------------------------------------ */
+
+/** Слова-кандидаты: всё после «выбери/найди/укажи» или список коротких слов */
+function candidateWords(text) {
+  const t = String(text).toLowerCase();
+
+  // 1) список после двоеточия: «... : ночь, мяч, плащ»
+  const colon = t.lastIndexOf(':');
+  if (colon !== -1) {
+    const tail = t.slice(colon + 1);
+    const list = [...tail.matchAll(/[а-яё]{2,}/g)]
+      .map((m) => m[0])
+      .filter((w) => !RU_SERVICE.has(w) && !RU_STOP.has(w));
+    if (list.length >= 2) return list;
+  }
+
+  const idx = t.search(/(выбери|найди|укажи|отметь)/);
+  if (idx !== -1) {
+    const tail = t.slice(idx);
+    const words = [...tail.matchAll(/[а-яё]{2,}/g)]
+      .map((m) => m[0])
+      .filter((w) => !RU_SERVICE.has(w) && !RU_STOP.has(w) && !/^(выбери|найди|укажи|отметь|вариант|варианты|ответ|где|каком|какое|все|всех|правильн[а-яё]*)$/.test(w));
+    if (words.length >= 2) return words;
+    if (words.length === 1) return words;
+  }
+  const all = [...t.matchAll(/[а-яё]{2,}/g)]
+    .map((m) => m[0])
+    .filter((w) => !RU_STOP.has(w));
+  return all;
+}
+
+const RU_STOP = new Set([
+  'выбери', 'выберите', 'найди', 'найдите', 'укажи', 'отметь', 'слово', 'слове', 'слова',
+  'какое', 'каком', 'какая', 'какой', 'где', 'все', 'всех', 'вариант', 'варианты', 'ответ',
+  'пишется', 'буква', 'букву', 'задание', 'задания', 'это', 'какие', 'правильно', 'правильный',
+  'одно', 'одном', 'только', 'здесь', 'ниже', 'списке', 'предложении', 'тексте',
+  'слово', 'слова', 'слове', 'после', 'шипящего', 'шипящих', 'нужен', 'нужна', 'нужно',
+  'пишется', 'ставь', 'поставь', 'выбери', 'выберите', 'найди', 'найдите', 'укажи',
+  'мягкий', 'знак', 'буква', 'букву', 'конце', 'середине', 'начале', 'котором', 'которые',
+]);
+
+/** Служебные слова, которые в карточках встречаются рядом, но не она сама */
+const RU_SERVICE = new Set([
+  'после', 'шипящего', 'шипящих', 'нужен', 'нужна', 'нужно', 'пишется', 'ставь', 'поставь',
+  'выбери', 'выберите', 'найди', 'найдите', 'укажи', 'мягкий', 'знак', 'буква', 'букву',
+  'конце', 'середине', 'начале', 'котором', 'которые', 'слово', 'слова', 'слове',
+]);
+
+/** Слово в кавычках, иначе последнее «длинное» слово */
+function findQuotedOrLastWord(text) {
+  const q = /[«"']([а-яёА-ЯЁ\-]{2,})[»"']/.exec(String(text));
+  if (q) return q[1].toLowerCase();
+  const words = [...String(text).toLowerCase().matchAll(/[а-яё]{2,}/g)]
+    .map((m) => m[0])
+    .filter((w) => !RU_STOP.has(w));
+  if (!words.length) return null;
+  return words[words.length - 1];
+}
+
+/* ==== src/core/subjects/english.js ==== */
+/**
+ * Английский язык: неправильные глаголы, степени сравнения, артикли,
+ * предлоги, местоимения, числа, Present Simple / Present Continuous,
+ * множественное число, перевод базовых слов.
+ */
+
+/* неправильные глаголы: V1 -> [V2, V3] */
+const IRREGULAR = {
+  be: ['was/were', 'been'], become: ['became', 'become'], begin: ['began', 'begun'],
+  break: ['broke', 'broken'], bring: ['brought', 'brought'], build: ['built', 'built'],
+  buy: ['bought', 'bought'], catch: ['caught', 'caught'], choose: ['chose', 'chosen'],
+  come: ['came', 'come'], cost: ['cost', 'cost'], cut: ['cut', 'cut'], do: ['did', 'done'],
+  draw: ['drew', 'drawn'], drink: ['drank', 'drunk'], drive: ['drove', 'driven'],
+  eat: ['ate', 'eaten'], fall: ['fell', 'fallen'], feel: ['felt', 'felt'],
+  fight: ['fought', 'fought'], find: ['found', 'found'], fly: ['flew', 'flown'],
+  forget: ['forgot', 'forgotten'], get: ['got', 'got'], give: ['gave', 'given'],
+  go: ['went', 'gone'], grow: ['grew', 'grown'], have: ['had', 'had'],
+  hear: ['heard', 'heard'], hide: ['hid', 'hidden'], hit: ['hit', 'hit'],
+  hold: ['held', 'held'], keep: ['kept', 'kept'], know: ['knew', 'known'],
+  leave: ['left', 'left'], lend: ['lent', 'lent'], let: ['let', 'let'],
+  lose: ['lost', 'lost'], make: ['made', 'made'], mean: ['meant', 'meant'],
+  meet: ['met', 'met'], pay: ['paid', 'paid'], put: ['put', 'put'], read: ['read', 'read'],
+  ride: ['rode', 'ridden'], ring: ['rang', 'rung'], rise: ['rose', 'risen'],
+  run: ['ran', 'run'], say: ['said', 'said'], see: ['saw', 'seen'],
+  sell: ['sold', 'sold'], send: ['sent', 'sent'], sing: ['sang', 'sung'],
+  sit: ['sat', 'sat'], sleep: ['slept', 'slept'], speak: ['spoke', 'spoken'],
+  spend: ['spent', 'spent'], stand: ['stood', 'stood'], swim: ['swam', 'swum'],
+  take: ['took', 'taken'], teach: ['taught', 'taught'], tell: ['told', 'told'],
+  think: ['thought', 'thought'], throw: ['threw', 'thrown'], understand: ['understood', 'understood'],
+  wake: ['woke', 'woken'], wear: ['wore', 'worn'], win: ['won', 'won'],
+  write: ['wrote', 'written'], sit2: ['sat', 'sat'],
+};
+
+/* степени сравнения (односложные + частые) */
+const COMPARATIVES = {
+  big: ['bigger', 'the biggest'],
+  small: ['smaller', 'the smallest'],
+  happy: ['happier', 'the happiest'],
+  easy: ['easier', 'the easiest'],
+  hot: ['hotter', 'the hottest'],
+  cold: ['colder', 'the coldest'],
+  long: ['longer', 'the longest'],
+  short: ['shorter', 'the shortest'],
+  tall: ['taller', 'the tallest'],
+  fast: ['faster', 'the fastest'],
+  slow: ['slower', 'the slowest'],
+  good: ['better', 'the best'],
+  bad: ['worse', 'the worst'],
+  many: ['more', 'the most'],
+  much: ['more', 'the most'],
+  little: ['less', 'the least'],
+  beautiful: ['more beautiful', 'the most beautiful'],
+  interesting: ['more interesting', 'the most interesting'],
+  difficult: ['more difficult', 'the most difficult'],
+  expensive: ['more expensive', 'the most expensive'],
+  old: ['older', 'the oldest'],
+  young: ['younger', 'the youngest'],
+  new: ['newer', 'the newest'],
+  strong: ['stronger', 'the strongest'],
+  clean: ['cleaner', 'the cleanest'],
+  noisy: ['noisier', 'the noisiest'],
+};
+
+/* частотные слова для перевода (школьная программа) */
+const DICTIONARY = {
+  cat: 'кошка', dog: 'собака', house: 'дом', home: 'дом', book: 'книга', pen: 'ручка',
+  pencil: 'карандаш', table: 'стол', chair: 'стул', window: 'окно', door: 'дверь',
+  school: 'школа', teacher: 'учитель', pupil: 'ученик', student: 'студент', friend: 'друг',
+  family: 'семья', mother: 'мама', father: 'папа', sister: 'сестра', brother: 'брат',
+  water: 'вода', milk: 'молоко', bread: 'хлеб', apple: 'яблоко', tree: 'дерево',
+  flower: 'цветок', sun: 'солнце', moon: 'луна', sky: 'небо', star: 'звезда',
+  red: 'красный', blue: 'синий', green: 'зелёный', yellow: 'жёлтый', black: 'чёрный',
+  white: 'белый', big: 'большой', small: 'маленький', good: 'хороший', bad: 'плохой',
+  run: 'бегать', jump: 'прыгать', swim: 'плавать', read: 'читать', write: 'писать',
+  speak: 'говорить', sing: 'петь', dance: 'танцевать', play: 'играть', work: 'работать',
+  eat: 'есть', drink: 'пить', sleep: 'спать', go: 'идти', come: 'приходить',
+  see: 'видеть', hear: 'слышать', know: 'знать', think: 'думать', love: 'любить',
+  like: 'нравиться', want: 'хотеть', help: 'помогать', give: 'давать', take: 'брать',
+  morning: 'утро', evening: 'вечер', night: 'ночь', day: 'день', week: 'неделя',
+  month: 'месяц', year: 'год', today: 'сегодня', tomorrow: 'завтра', yesterday: 'вчера',
+  city: 'город', country: 'страна', street: 'улица', car: 'машина', bus: 'автобус',
+  train: 'поезд', plane: 'самолёт', bird: 'птица', fish: 'рыба', horse: 'лошадь',
+};
+
+const RU_TO_EN = Object.fromEntries(Object.entries(DICTIONARY).map(([en, ru]) => [ru, en]));
+
+/* ------------------------------------------------------------------ */
+
+const isEnglishTask = (t) => /[a-z]{2,}/i.test(t);
+
+/** Найти английские слова в задании */
+function englishWords(t) {
+  return [...String(t).matchAll(/[a-z]{2,}/gi)].map((m) => m[0].toLowerCase());
+}
+
+function pluralize(word) {
+  const w = word.toLowerCase();
+  if (/(s|x|z|ch|sh)$/.test(w)) return w + 'es';
+  if (/[^aeiou]y$/.test(w)) return w.slice(0, -1) + 'ies';
+  if (/^man$/.test(w)) return 'men';
+  if (/^woman$/.test(w)) return 'women';
+  if (/^child$/.test(w)) return 'children';
+  if (/^foot$/.test(w)) return 'feet';
+  if (/^tooth$/.test(w)) return 'teeth';
+  if (/^mouse$/.test(w)) return 'mice';
+  if (/^fish$/.test(w) || /^sheep$/.test(w)) return w;
+  return w + 's';
+}
+
+const EN_VOWELS = 'aeiou';
+
+/** Правило образования -ing / -ed с удвоением и выпадением e */
+const DOUBLING = new Set([
+  'run', 'sit', 'stop', 'swim', 'get', 'put', 'cut', 'hit', 'begin', 'plan', 'shop',
+  'drop', 'dig', 'win', 'let', 'set', 'chat', 'jog', 'hug', 'nod', 'rub', 'slip', 'travel',
+]);
+
+function addIng(word) {
+  const w = word.toLowerCase();
+  if (/ie$/.test(w)) return w.slice(0, -2) + 'ying';
+  if (/e$/.test(w) && !/ee$/.test(w)) return w.slice(0, -1) + 'ing';
+  if (DOUBLING.has(w)) return w + w.slice(-1) + 'ing';
+  return w + 'ing';
+}
+
+function addEd(word) {
+  const w = word.toLowerCase();
+  if (/e$/.test(w)) return w + 'd';
+  if (/[^aeiou]y$/.test(w)) return w.slice(0, -1) + 'ied';
+  if (DOUBLING.has(w)) return w + w.slice(-1) + 'ed';
+  return w + 'ed';
+}
+
+/** Третье лицо единственного числа */
+function thirdPerson(word) {
+  const w = word.toLowerCase();
+  if (/(s|sh|ch|x|z|o)$/.test(w)) return w + 'es';
+  if (/[^aeiou]y$/.test(w)) return w.slice(0, -1) + 'ies';
+  return w + 's';
+}
+
+const isBe = (w) => ['am', 'is', 'are', 'was', 'were', 'be', 'been'].includes(w);
+
+/* ================================================================== */
+function registerEnglish(rule) {
+  /* 1. Неправильные глаголы / вторая и третья форма */
+  rule(
+    'en_irregular',
+    (t) => /[a-z]/.test(t) && /(втор(ая|ую|ой|ая)\s+форм|трет(ья|ью|ьей)\s+форм|v2|v3|неправильн|past\s+(simple|form|tense))/.test(t),
+    (t) => {
+      const words = englishWords(t);
+      const base = words.find((w) => IRREGULAR[w]);
+      if (!base) return null;
+      const [v2, v3] = IRREGULAR[base];
+      const wantThird = /(трет|v3|3-?я|participle)/.test(t);
+      const answer = wantThird ? v3 : v2;
+      return {
+        answer,
+        alt: [base, v2, v3].filter(Boolean),
+        kind: 'en_irregular',
+        confidence: 0.9,
+        explain: `${base} — ${v2} — ${v3}`,
+      };
+    },
+  );
+
+  /* 2. Степени сравнения */
+  rule(
+    'en_comparative',
+    (t) => /[a-z]/.test(t) && /(сравнительн|превосходн|comparative|superlative|степен)/.test(t),
+    (t) => {
+      const words = englishWords(t);
+      const base = words.find((w) => COMPARATIVES[w]);
+      if (!base) return null;
+      const [cmp, sup] = COMPARATIVES[base];
+      const wantSuper = /(превосходн|superlative)/.test(t);
+      return {
+        answer: wantSuper ? sup : cmp,
+        alt: [cmp, sup],
+        kind: 'en_comparative',
+        confidence: 0.88,
+        explain: `${base} — ${cmp} — ${sup}`,
+      };
+    },
+  );
+
+  /* 3. Артикль a/an */
+  rule(
+    'en_article',
+    (t) => /(a|an|артикл|article)/.test(t) && /[a-z]{2,}/.test(t) && /(вставь|выбери|нужен|поставь|a\s+или\s+an)/.test(t),
+    (t) => {
+      const words = englishWords(t).filter((w) => !/^(a|an|the|article|choose|insert|word|слова)$/.test(w));
+      if (!words.length) return null;
+      const w = words[0];
+      // исключения: hour, honest, honour — «an»
+      const anException = /^(hour|honest|honour|honor)/.test(w);
+      const vowelStart = EN_VOWELS.includes(w[0]) || /^(uni|use|usu|uti|eu)/.test(w) === false && EN_VOWELS.includes(w[0]);
+      const needAn = anException || (vowelStart && !/^(uni|use|usu|uti|eu|one)/.test(w));
+      return {
+        answer: `${needAn ? 'an' : 'a'} ${w}`,
+        alt: [needAn ? 'an' : 'a'],
+        kind: 'en_article',
+        confidence: 0.8,
+        explain: w,
+      };
+    },
+  );
+
+  /* 4. Present Simple vs Continuous, 3-е лицо */
+  rule(
+    'en_verb_form',
+    (t) => /[a-z]/.test(t) && /(раскрой\s+скобк|поставь\s+глагол|present\s+(simple|continuous)|третье\s+лицо|3-?е\s+лицо|he|she|it)/.test(t),
+    (t) => {
+      const words = englishWords(t);
+      const verb = words.find((w) => DICTIONARY[w] && /(ть|ться|ти|чь)$/.test(DICTIONARY[w]) && w !== 'be');
+      if (!verb) return null;
+
+      const isContinuous = /continuous|сейчас|now|в\s+данный\s+момент/.test(t);
+      const thirdPersonHint = /(третье\s+лицо|3-?е\s+лицо|\bhe\b|\bshe\b|\bit\b)/.test(t);
+
+      let answer;
+      if (isContinuous) {
+        const be = thirdPersonHint ? 'is' : 'are';
+        answer = `${be} ${addIng(verb)}`;
+      } else if (thirdPersonHint) {
+        answer = thirdPerson(verb);
+      } else {
+        answer = verb;
+      }
+      return {
+        answer,
+        alt: [verb, addIng(verb), thirdPerson(verb)],
+        kind: 'en_verb_form',
+        confidence: 0.72,
+        explain: isContinuous ? 'Present Continuous' : 'Present Simple',
+      };
+    },
+  );
+
+  /* 5. Множественное число */
+  rule(
+    'en_plural',
+    (t) => /[a-z]/.test(t) && /(множествен|plural)/.test(t),
+    (t) => {
+      const words = englishWords(t).filter((w) => !/^(plural|the|of|form|word|noun|write)$/.test(w));
+      if (!words.length) return null;
+      const w = words[0];
+      return { answer: pluralize(w), alt: [pluralize(w)], kind: 'en_plural', confidence: 0.85, explain: w };
+    },
+  );
+
+  /* 6. Перевод слова (рус <-> англ) */
+  rule(
+    'en_translate',
+    (t) => /(перевед|translate|как\s+по-английски|по-английски|на\s+английский|на\s+русский)/.test(t),
+    (t) => {
+      // русское слово -> английский
+      const ru = [...t.matchAll(/[а-яё]{3,}/g)]
+        .map((m) => m[0])
+        .filter((w) => RU_TO_EN[w] && !/^(переведи|переведите|английский|русский|слово|как)$/.test(w));
+      if (ru.length) {
+        return { answer: RU_TO_EN[ru[0]], kind: 'en_translate', confidence: 0.75, explain: ru[0] };
+      }
+      // английское -> русский
+      const en = englishWords(t).filter((w) => DICTIONARY[w]);
+      if (en.length) {
+        return { answer: DICTIONARY[en[0]], kind: 'en_translate', confidence: 0.75, explain: en[0] };
+      }
+      return null;
+    },
+  );
+
+  /* 7. Порядковые числительные и числа словами */
+  rule(
+    'en_numbers',
+    (t) => (/(напиши|запиши|write)\s+(числ|цифр|number)/.test(t) || /(порядков|ordinal)/.test(t)) && /\d/.test(t),
+    (t) => {
+      const n = Number((t.match(/\d+/) || [])[0]);
+      if (!Number.isFinite(n) || n > 1000) return null;
+      const cardinal = numberToWords(n);
+      const ordinal = cardinal.replace(/y$/, 'ie').replace(/e$/, '') + (('' + cardinal).match(/y$/) ? 'th' : 'th');
+      const isOrdinal = /(порядков|ordinal)/.test(t);
+      return {
+        answer: isOrdinal ? ordinalNumber(n) : cardinal,
+        alt: [cardinal, ordinalNumber(n)],
+        kind: 'en_numbers',
+        confidence: 0.8,
+      };
+    },
+  );
+}
+
+const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const ORDINALS = ['zeroth', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+  'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth'];
+const ORD_TENS = ['', '', 'twentieth', 'thirtieth', 'fortieth', 'fiftieth', 'sixtieth', 'seventieth', 'eightieth', 'ninetieth'];
+function numberToWords(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return '';
+  if (num < 20) return ONES[num];
+  if (num < 100) {
+    const t = TENS[Math.floor(num / 10)];
+    const r = num % 10;
+    return r ? `${t}-${ONES[r]}` : t;
+  }
+  if (num < 1000) {
+    const h = `${ONES[Math.floor(num / 100)]} hundred`;
+    const r = num % 100;
+    return r ? `${h} ${numberToWords(r)}` : h;
+  }
+  if (num === 1000) return 'one thousand';
+  return String(num);
+}
+function ordinalNumber(n) {
+  const num = Number(n);
+  if (num < 20) return ORDINALS[num];
+  if (num < 100) {
+    const t = Math.floor(num / 10);
+    const r = num % 10;
+    if (r === 0) return ORD_TENS[t];
+    return `${TENS[t]}-${ORDINALS[r]}`;
+  }
+  if (num % 100 === 0 && num < 1000) return `${ONES[num / 100]} hundredth`;
+  return `${numberToWords(num - (num % 10))} ${ORDINALS[num % 10] || ''}`.trim();
+}
+
 /* ==== src/core/solver.js ==== */
 /**
  * Решатель заданий начальной/средней школы (математика + часть русского).
  * Каждое правило получает нормализованный текст и возвращает
  * { answer, alt: [], kind, confidence, explain } либо null.
  */
+
+
+
 
 
 /* ------------------------------------------------------------------ */
@@ -924,6 +2004,13 @@ rule('sequence', (t) => /(продолжи|закономерн|последов
 /* Публичное API                                                       */
 /* ------------------------------------------------------------------ */
 
+/* --- Предметы: информатика, русский, английский --- */
+// Регистрируем после математики: если текст явно про другой предмет,
+// математические правила всё равно не сработают (нет подходящих чисел/слов).
+registerInformatics(rule);
+registerRussian(rule);
+registerEnglish(rule);
+
 /**
  * Решить задание по тексту.
  * @param {string} text — условие карточки
@@ -932,7 +2019,32 @@ rule('sequence', (t) => /(продолжи|закономерн|последов
 function solve(text) {
   const t = norm(text);
   if (!t) return null;
-  for (const r of rules) {
+
+  // Признаки «не математического» задания: тогда предметные правила идут первыми.
+  const subjectSignal =
+    /счислени|систем[аы]\s+счислени|байт|бит|мб|кб|гб|мощность\s+алфавита|логик|истина|ложь|алгоритм/.test(t) ||
+    /слог|букв|звук|часть\s+речи|пишется|ударени|перенос|мягк\w+\s+знак|падеж|склонени|спряжени|орфограмм|корень|приставк|суффикс/.test(t);
+  const english = isEnglishTask(t) && /[a-z]{3,}/.test(t);
+
+  const SUBJECT = new Set([
+    'num_base', 'info_units', 'transfer_time', 'logic', 'algo_trace', 'bits_power',
+    'ru_count', 'ru_stress', 'ru_sounds_cmp', 'ru_pos', 'ru_orthogram_choice',
+    'ru_soft_sign', 'ru_hyphen', 'ru_ne_glagol',
+  ]);
+
+  const priority = (r) => {
+    if (r.name === 'arithmetic') return 100;          // слабое правило — всегда последним
+    if (english && r.name.startsWith('en_')) return 0;
+    if (subjectSignal && (SUBJECT.has(r.name) || r.name.startsWith('ru_'))) return 0;
+    return 10;
+  };
+
+  const order = [...rules]
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => priority(a.r) - priority(b.r) || a.i - b.i)
+    .map((x) => x.r);
+
+  for (const r of order) {
     let hit = false;
     try {
       hit = r.test(t);
@@ -973,17 +2085,44 @@ function pickOption(answerObj, options) {
   };
 
   if (!answerObj) return -1;
-  const want = [answerObj.answer, ...(answerObj.alt || [])].map((x) => norm(x));
-  const answerNum = firstNumber(answerObj.answer);
 
+  // 0) точное совпадение с сохранением регистра — важно для ударений («звонИт»)
+  for (let i = 0; i < opts.length; i++) {
+    if (String(opts[i]).replace(/\s+/g, '') === String(answerObj.answer).replace(/\s+/g, '')) return i;
+  }
+
+  // 1) точное совпадение (без учёта регистра, «ё» и пробелов)
+  const want = [answerObj.answer, ...(answerObj.alt || [])].map((x) => norm(x));
+  for (let i = 0; i < opts.length; i++) {
+    if (want.includes(norm(opts[i]))) return i;
+  }
+
+  // 2) сравнение по числу: «60 км/ч» = «60», «1,5 кг» = «1,5»
+  const answerNum = firstNumber(answerObj.answer);
+  if (answerNum) {
+    for (let i = 0; i < opts.length; i++) {
+      const candidate = firstNumber(opts[i]);
+      if (candidate && candidate.eq(answerNum)) return i;
+    }
+  }
+
+  // 3) ударение: «звонИт» = «звонит» (регистр букв — это и есть ответ)
+  const plain = (s) => norm(s).replace(/\s+/g, '');
+  const target = plain(answerObj.answer);
+  if (target) {
+    for (let i = 0; i < opts.length; i++) {
+      if (plain(opts[i]) === target) return i;
+    }
+  }
+
+  // 4) нечёткое: «да»/«верно»/«делится», «неверно»/«нет»
   let fuzzy = -1;
   for (let i = 0; i < opts.length; i++) {
     const n = norm(opts[i]);
-    if (want.includes(n)) return i;
-    // «да/верно/делится» — синонимы
-    if (fuzzy === -1 && n && want.some((w) => w && (n.startsWith(w) || w.startsWith(n)))) fuzzy = i;
-    const candidate = firstNumber(opts[i]);
-    if (answerNum && candidate && candidate.eq(answerNum)) return i;
+    if (!n) continue;
+    if (want.some((w) => w && w.length > 1 && (n.startsWith(w) || w.startsWith(n)))) {
+      if (fuzzy === -1) fuzzy = i;
+    }
   }
   return fuzzy;
 }
@@ -1000,5 +2139,9 @@ function verify(text) {
 }
 const RULES = rules;
 
-window.__SOLVER__ = { Q, solve, pickOption, verify, norm, fmt, evaluate };
+window.__SOLVER__ = {
+  Q, solve, pickOption, verify, norm, fmt, evaluate,
+  toBase, fromBase, syllables, lettersSounds, partOfSpeech, orthogramFlags,
+  stressOf, hyphenations, numberToWords, ordinalNumber, pluralize,
+};
 })();

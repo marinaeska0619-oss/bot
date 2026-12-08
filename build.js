@@ -12,7 +12,14 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
-const CORE = ['src/core/rational.js', 'src/core/expr.js', 'src/core/solver.js'];
+const CORE = [
+  'src/core/rational.js',
+  'src/core/expr.js',
+  'src/core/subjects/informatics.js',
+  'src/core/subjects/russian.js',
+  'src/core/subjects/english.js',
+  'src/core/solver.js',
+];
 const UI = 'src/userscript.js';
 
 function stripModuleSyntax(src) {
@@ -27,7 +34,14 @@ const pkg = JSON.parse(read('package.json'));
 const banner = `/* Сгенерировано ${new Date().toISOString().slice(0, 10)} — правьте src/ и запускайте npm run build */`;
 
 const coreSrc = CORE.map((f) => `/* ==== ${f} ==== */\n${stripModuleSyntax(read(f))}`).join('\n');
-const api = 'window.__SOLVER__ = { Q, solve, pickOption, verify, norm, fmt, evaluate };\n';
+const api = [
+  'window.__SOLVER__ = {',
+  '  Q, solve, pickOption, verify, norm, fmt, evaluate,',
+  '  toBase, fromBase, syllables, lettersSounds, partOfSpeech, orthogramFlags,',
+  '  stressOf, hyphenations, numberToWords, ordinalNumber, pluralize,',
+  '};',
+  '',
+].join('\n');
 const coreOut = `${banner}\n(function () {\n'use strict';\n${coreSrc}\n${api}})();\n`;
 
 const uiSrc = read(UI);

@@ -71,16 +71,24 @@
 <script src="../dist/core.js"></script>
 <script>
 const CARDS = [
-  { type: 'choice', q: 'Вычисли: 45 : 9 + 3', options: ['7', '8', '9', '12'], answer: '8' },
-  { type: 'choice', q: 'Найди 20% от 150', options: ['20', '30', '45', '75'], answer: '30' },
-  { type: 'input', q: 'Реши уравнение: 3x + 5 = 20', answer: '5' },
-  { type: 'choice', q: '1/2 + 1/4', options: ['1/6', '2/6', '3/4', '1'], answer: '3/4' },
-  { type: 'choice', q: 'Машина проехала 180 км за 3 часа. Найди скорость.', options: ['40 км/ч', '60 км/ч', '90 км/ч', '540 км/ч'], answer: '60' },
-  { type: 'input', q: 'Периметр квадрата со стороной 7', answer: '28' },
-  { type: 'choice', q: 'Продолжи последовательность: 2, 4, 8, 16, …', options: ['18', '24', '32', '64'], answer: '32' },
-  { type: 'input', q: 'Переведи 3 м в сантиметры', answer: '300' },
-  { type: 'choice', q: 'Делится ли 91 на 7?', options: ['да', 'нет'], answer: 'да' },
-  { type: 'input', q: 'Найди площадь прямоугольника со сторонами 4 и 6', answer: '24' },
+  // математика
+  { subject: 'Математика', type: 'choice', q: 'Вычисли: 45 : 9 + 3', options: ['7', '8', '9', '12'], answer: '8' },
+  { subject: 'Математика', type: 'choice', q: 'Найди 20% от 150', options: ['20', '30', '45', '75'], answer: '30' },
+  { subject: 'Математика', type: 'input', q: 'Реши уравнение: 3x + 5 = 20', answer: '5' },
+  { subject: 'Математика', type: 'input', q: 'Периметр квадрата со стороной 7', answer: '28' },
+  { subject: 'Математика', type: 'choice', q: 'Продолжи последовательность: 2, 4, 8, 16, …', options: ['18', '24', '32', '64'], answer: '32' },
+  // информатика
+  { subject: 'Информатика', type: 'choice', q: 'Переведи 1011 из двоичной в десятичную', options: ['11', '1011', '13', '3'], answer: '11' },
+  { subject: 'Информатика', type: 'input', q: 'Сколько байт в 2 Кбайтах', answer: '2048' },
+  { subject: 'Информатика', type: 'choice', q: 'Вычисли: 1 и 0', options: ['0', '1'], answer: '0' },
+  // русский
+  { subject: 'Русский', type: 'choice', q: 'В каком слове пишется жи?', options: ['жираф', 'чашка', 'чудо'], answer: 'жираф' },
+  { subject: 'Русский', type: 'input', q: 'Сколько слогов в слове «молоко»', answer: '3' },
+  { subject: 'Русский', type: 'choice', q: 'Поставь ударение в слове «звонит»', options: ['звОнит', 'звонИт', 'звониТ'], answer: 'звонИт' },
+  // английский
+  { subject: 'Английский', type: 'input', q: 'Вторая форма глагола go', answer: 'went' },
+  { subject: 'Английский', type: 'choice', q: 'Вставь a или an: apple', options: ['a apple', 'an apple'], answer: 'an apple' },
+  { subject: 'Английский', type: 'input', q: 'Напиши множественное число: box', answer: 'boxes' },
 ];
 
 let idx = 0;
@@ -96,9 +104,9 @@ function render() {
   $('progress').innerHTML = CARDS.map((_, i) =>
     `<div class="pip ${i < idx ? 'done' : ''}"></div>`).join('');
   $('question').textContent = c.q;
-  $('hint').textContent = c.type === 'choice'
-    ? 'Выберите один вариант ответа'
-    : 'Введите ответ в поле';
+  $('hint').textContent = `${c.subject} · ` + (c.type === 'choice'
+    ? 'выберите один вариант ответа'
+    : 'введите ответ в поле');
 
   if (c.type === 'choice') {
     $('answerArea').innerHTML = `<div class="options">${
@@ -108,7 +116,7 @@ function render() {
       btn.addEventListener('click', () => {
         if (solved) return;
         const val = btn.textContent.trim();
-        if (normalize(val) === normalize(c.answer)) {
+        if (matches(val, c.answer)) {
           btn.classList.add('chosen');
           solved = true;
           $('verdict').className = 'verdict ok';
@@ -130,14 +138,22 @@ function render() {
 }
 
 function normalize(s) {
-  return String(s).trim().toLowerCase().replace(',', '.').replace(/\s+/g,'').replace(/км\/ч|см|м|кг|г/gi,'');
+  return String(s).trim().toLowerCase().replace(',', '.').replace(/\s+/g,'')
+    .replace(/км\/ч|см|м|кг|г/gi,'');
+}
+
+function matches(given, expected) {
+  if (normalize(given) === normalize(expected)) return true;
+  // «2048 байт» и «2048»
+  const num = (x) => (String(x).match(/-?\d+(?:[.,]\d+)?/) || [''])[0].replace(',', '.');
+  return num(given) !== '' && num(given) === num(expected);
 }
 
 function checkInput() {
   const c = CARDS[idx];
   const el = $('free');
   if (!el) return;
-  if (normalize(el.value) === normalize(c.answer)) {
+  if (matches(el.value, c.answer)) {
     solved = true;
     el.style.borderColor = '#3ddc97';
     $('verdict').className = 'verdict ok';

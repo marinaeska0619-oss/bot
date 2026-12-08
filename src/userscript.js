@@ -152,8 +152,9 @@
    */
   function collectTaskText() {
     const sel = [
-      '[class*="task" i]', '[class*="exercise" i]', '[class*="quest" i]',
-      '[class*="card" i]', '[class*="title" i]', 'h1', 'h2', 'h3',
+      '[class*="task" i]', '[class*="exercise" i]', '[class*="quest" i]', '[class*="problem" i]',
+      '[class*="card" i]', '[class*="title" i]', '[id*="task" i]', '[id*="quest" i]',
+      'h1', 'h2', 'h3', 'legend',
     ].join(',');
     const blocks = [...document.querySelectorAll(sel)].filter(
       (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
@@ -163,7 +164,9 @@
 
     // «листовые» блоки: внутри них нет другого блока с текстом и цифрами
     const leafy = blocks.filter(
-      (el) => !blocks.some((o) => o !== el && el.contains(o) && hasDigits(o) && textOf(o).length >= 8),
+      (el) => !blocks.some(
+        (o) => o !== el && el.contains(o) && hasDigits(o) && textOf(o).length >= 8 && textOf(o) !== textOf(el),
+      ),
     );
 
     const candidates = [];
@@ -191,7 +194,19 @@
     candidates.sort((a, b) => b.score - a.score);
     if (candidates.length) return candidates[0].core;
 
-    // запасной вариант — первый листовой блок с цифрами
+    // текстовые задания без цифр: берём самый «глубокий» блок вопроса без кнопок.
+    // Самый длинный подходит хуже: это часто заголовок всей страницы.
+    const textual = blocks
+      .filter((el) => !el.querySelector('button,[role="button"]'))
+      .filter((el) => !blocks.some((o) => o !== el && el.contains(o) && textOf(o).length >= 8 && textOf(o) !== textOf(el)))
+      .map((el) => textOf(el))
+      .filter((t) => t.length >= 8 && t.length <= 220);
+    // сначала блоки, похожие на вопрос, затем самые «глубокие» (короткие) — заголовок страницы длиннее
+    const questiony = textual.filter((t) => /\?|пишется|выбери|найди|сколько|чему|поставь|переведи/i.test(t));
+    if (questiony.length) return questiony[0];
+    if (textual.length) return textual.slice().sort((a, b) => a.length - b.length)[0];
+
+    // последняя попытка — первый листовой блок с цифрами
     const fallback = blocks.find((el) => /\d/.test(textOf(el)) && textOf(el).length < 300);
     return fallback ? textOf(fallback) : '';
   }
@@ -306,6 +321,25 @@
     return state.answerTimes.length >= cfg.maxAnswersPerMinute;
   }
 
+  /**
+   * Решение с учётом вариантов ответа: иногда вопрос без списка
+   * («в каком слове пишется жи?») решается только вместе с вариантами.
+   */
+  function solveWithOptions(taskText, optionTexts) {
+    const direct = Solver.solve(taskText);
+    if (direct && direct.confidence >= 0.6) return direct;
+    if (!optionTexts || optionTexts.length < 2) return direct;
+
+    const joined = `${taskText} : ${optionTexts.join(', ')}`;
+    const withOptions = Solver.solve(joined);
+    if (!withOptions) return direct;
+    if (direct && direct.confidence >= withOptions.confidence) return direct;
+
+    // ответ должен быть одним из вариантов, иначе это не тот случай
+    const idx = Solver.pickOption(withOptions, optionTexts);
+    return idx >= 0 ? { ...withOptions, explain: `${withOptions.explain || ''} (по вариантам)`.trim() } : direct;
+  }
+
   function customAnswer(text) {
     const t = keyOf(text);
     for (const [k, v] of Object.entries(cfg.custom || {})) {
@@ -330,18 +364,19 @@
     if (state.attempts.get(key) >= 3) return; // сдаёмся, чтобы не спамить
 
     const custom = customAnswer(taskText);
-    const solved = custom
-      ? { answer: custom, alt: [], kind: 'custom', confidence: 1, explain: 'своё правило' }
-      : Solver.solve(taskText);
-
     const options = collectOptions();
     const inputs = collectInputs();
+    const optionTexts = options.map(textOf);
+
+    const solved = custom
+      ? { answer: custom, alt: [], kind: 'custom', confidence: 1, explain: 'своё правило' }
+      : solveWithOptions(taskText, optionTexts);
 
     if (!solved) {
       state.lastResult = null;
-      if (options.length || inputs.length) {
-        setHint(null, taskText, 'Не смог распознать задание');
-      }
+      setHint(null, taskText, taskText
+        ? 'Не смог распознать — откройте панель и нажмите «Запомнить ответ»'
+        : 'На странице не нашёл текст задания');
       return;
     }
 
@@ -356,7 +391,7 @@
 
     // Выбор варианта
     let optionIndex = -1;
-    if (options.length) optionIndex = Solver.pickOption(solved, options.map(textOf));
+    if (options.length) optionIndex = Solver.pickOption(solved, optionTexts);
     if (options.length && optionIndex === -1) {
       state.lastResult = { ...solved, noOptionMatch: true };
       setHint(solved, taskText, 'Ответ не совпал ни с одним вариантом');
@@ -637,7 +672,7 @@
 
   els.solve.addEventListener('click', () => {
     const text = collectTaskText();
-    const solved = Solver.solve(text);
+    const solved = solveWithOptions(text, collectOptions().map(textOf));
     if (!solved) {
       setHint(null, text, 'Не распознал задание — попробуйте «Запомнить ответ»');
       return;
@@ -648,7 +683,7 @@
 
   els.answer.addEventListener('click', () => {
     const text = collectTaskText();
-    const solved = Solver.solve(text) || (lastHint?.solved ?? null);
+    const solved = solveWithOptions(text, collectOptions().map(textOf)) || (lastHint?.solved ?? null);
     if (!solved) return log('Нечего отвечать', 'warn');
     const options = collectOptions();
     const idx = options.length ? Solver.pickOption(solved, options.map(textOf)) : -1;
@@ -732,7 +767,7 @@
   });
 
   // отладочный доступ (в консоли браузера): __uchiBot.state / .feedback() / .cfg
-  window.__uchiBot = { state, cfg, feedback, collectOptions, collectTaskText, solve: (t) => Solver.solve(t || collectTaskText()) };
+  window.__uchiBot = { state, cfg, feedback, collectOptions, collectTaskText, solveWithOptions, solve: (t) => Solver.solve(t || collectTaskText()) };
 
   syncPanel();
   restartLoop();
