@@ -30,7 +30,9 @@
 
 Node.js и EXE не нужны: браузер сам загружает папку.
 
-1. Скачайте `extension/` целиком или `uchi-bot-extension.zip` (распакуйте).
+1. Скачайте готовый архив **[`download/uchi-bot-extension.zip`](download/uchi-bot-extension.zip)**
+   (лежит в репозитории — приложение и превью для этого не нужны) или папку `extension/` целиком.
+   В приложении: вкладка «Установка на сайт» → «Скачать расширение (zip)».
 2. Откройте `chrome://extensions` (Edge — `edge://extensions`, Яндекс — `browser://extensions`).
 3. Включите **Режим разработчика** → **Загрузить распакованное расширение** → выберите папку `extension`.
 4. Иконка **✓ Помощник Учи.ру** появится в панели браузера.
@@ -44,7 +46,12 @@ Node.js и EXE не нужны: браузер сам загружает пап�
 `extension/manifest.json`. Постоянная установка в Firefox требует подписи
 в addons.mozilla.org — для себя проще юзерскрипт через Tampermonkey.
 
-Подробнее: [extension/README.md](extension/README.md).
+Подробнее: [extension/README.md](extension/README.md) и
+[download/README.md](download/README.md).
+
+> Превью Arena открывается только внутри чата: по прямой ссылке вы увидите
+> «Preview Unavailable». На установку расширения это не влияет — архив
+> скачивается файлом из репозитория (`download/uchi-bot-extension.zip`).
 
 ## Приложение (и EXE)
 
@@ -170,6 +177,7 @@ npm run build              # dist/*.js + extension/content.js
 npm test                   # 27 групп тестов на решатель (node:test)
 npm run app                # локальное приложение с UI и API
 node tools/make-icons.mjs  # перегенерировать иконки расширения
+                           # npm run build заодно обновляет download/uchi-bot-extension.zip
 ```
 
 `extension/content.js` собирается из `src/` — руками его не правят, иначе

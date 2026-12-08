@@ -6,6 +6,7 @@
  *  - demo/index.html использует dist/core.js + dist/panel.js
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { buildZip } from './tools/zip.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -83,6 +84,38 @@ const outputs = [
   ['dist/uchi-bot.user.js', userscriptOut],
   ['extension/content.js', contentOut],
 ];
+// готовый zip расширения кладём в репозиторий: его можно скачать без сервера
+const EXT_FILES = [
+  'manifest.json',
+  'content.js',
+  'background.js',
+  'popup.html',
+  'popup.js',
+  'icons/icon16.png',
+  'icons/icon32.png',
+  'icons/icon48.png',
+  'icons/icon128.png',
+  'README.md',
+];
+const extEntries = EXT_FILES
+  .map((name) => {
+    try {
+      return { name: `uchi-bot-extension/${name}`, data: readFileSync(join(root, 'extension', name)) };
+    } catch {
+      console.warn(`  пропуск (нет файла): extension/${name}`);
+      return null;
+    }
+  })
+  .filter(Boolean);
+
+if (extEntries.length) {
+  mkdirSync(join(root, 'download'), { recursive: true });
+  const zip = buildZip(extEntries);
+  writeFileSync(join(root, 'download', 'uchi-bot-extension.zip'), zip);
+  outputs.push(['download/uchi-bot-extension.zip', zip]);
+}
+
+
 for (const [f, s] of outputs) {
   console.log(`✔ ${f.padEnd(24)} ${(s.length / 1024).toFixed(1)} КБ`);
 }

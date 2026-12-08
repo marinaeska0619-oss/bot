@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Скачать расширение — Помощник Учи.ру</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;padding:34px 18px 60px;min-height:100vh;color:#e8eef7;
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:radial-gradient(1100px 620px at 12% -10%,#182740 0%,#0a1017 55%,#080d14 100%)}
+  .wrap{max-width:760px;margin:0 auto}
+  a.back{color:#6aa9ff;text-decoration:none;font-size:13.5px}
+  header{display:flex;align-items:center;gap:13px;margin:16px 0 6px}
+  .logo{width:46px;height:46px;border-radius:13px;background:linear-gradient(135deg,#3ddc97,#2f7d5b);
+    display:grid;place-items:center;color:#06251a;font-weight:800;font-size:20px}
+  h1{font-size:22px;margin:0}
+  .sub{color:#8b9ab0;font-size:13.5px;margin:2px 0 0}
+  .card{background:#101823;border:1px solid #1f2c40;border-radius:16px;padding:20px 22px;margin-top:16px;
+    box-shadow:0 16px 40px rgba(0,0,0,.28)}
+  h2{font-size:16px;margin:0 0 10px}
+  .btn{display:inline-block;text-decoration:none;background:linear-gradient(180deg,#3ddc97,#2fae74);
+    color:#05251a;font-weight:750;padding:12px 22px;border-radius:11px;font-size:15px}
+  .btn.ghost{background:#1b2534;border:1px solid #2b3a4e;color:#cfdaea;font-weight:600;margin-left:8px}
+  ol{padding-left:20px;margin:10px 0 0}
+  li{margin:7px 0}
+  code{background:#182132;padding:1.5px 6px;border-radius:6px;font-size:12.5px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .muted{color:#8b9ab0;font-size:13px}
+  .note{margin-top:14px;padding:13px 15px;border-radius:12px;background:#0e151e;border:1px solid #1b2739;
+    color:#9aabc0;font-size:13px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:11px;margin-top:14px}
+  .mini{background:#0d141d;border:1px solid #1c2739;border-radius:12px;padding:12px 14px}
+  .mini b{display:block;font-size:13px;color:#cfdaea;margin-bottom:3px}
+  .mini span{font-size:12.5px;color:#8b9ab0}
+  .foot{margin-top:26px;font-size:12px;color:#67748a;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="/">← на главную</a>
+  <header>
+    <div class="logo">✓</div>
+    <div>
+      <h1>Расширение для браузера</h1>
+      <p class="sub">Один zip — и помощник живёт в панели браузера. Node.js и EXE не нужны.</p>
+    </div>
+  </header>
+
+  <div class="card">
+    <h2>1. Скачайте архив</h2>
+    <a class="btn" href="/download/uchi-bot-extension.zip" download>↓ Скачать uchi-bot-extension.zip</a>
+    <a class="btn ghost" href="/download/README.md" target="_blank">Инструкция текстом</a>
+    <p class="muted" style="margin-top:12px">
+      Это тот же файл, что лежит в репозитории по пути
+      <code>download/uchi-bot-extension.zip</code> — его можно взять и без этого приложения,
+      просто из файлового дерева проекта.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>2. Загрузите в браузер</h2>
+    <ol>
+      <li>Распакуйте zip — получится папка <code>uchi-bot-extension</code>.</li>
+      <li>Откройте <code>chrome://extensions</code> (Edge — <code>edge://extensions</code>,
+        Яндекс — <code>browser://extensions</code>, Opera — <code>opera://extensions</code>).</li>
+      <li>Включите <b>Режим разработчика</b>.</li>
+      <li>Нажмите <b>Загрузить распакованное расширение</b> и выберите папку.</li>
+      <li>Иконка <b>✓ Помощник Учи.ру</b> появится в панели браузера.</li>
+    </ol>
+    <div class="grid">
+      <div class="mini"><b>Alt+U</b><span>включить / выключить на странице урока</span></div>
+      <div class="mini"><b>Значок «on»</b><span>показывает, что помощник активен</span></div>
+      <div class="mini"><b>Только подсказки</b><span>включено по умолчанию, клики — вручную</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Firefox</h2>
+    <p>Откройте <code>about:debugging#/runtime/this-firefox</code> → <b>Load Temporary Add-on</b> →
+      выберите <code>manifest.json</code> из распакованной папки. Расширение живёт до перезапуска
+      браузера; постоянная установка требует подписи в addons.mozilla.org. Для себя проще
+      юзерскрипт <a href="/dist/uchi-bot.user.js" download style="color:#6aa9ff">uchi-bot.user.js</a>
+      через Tampermonkey.</p>
+  </div>
+
+  <div class="note">
+    <b>Почему «Preview Unavailable»?</b> Превью Arena открывается только внутри чата — по прямой
+    ссылке оно закрыто специально (это защита Arena, а не ошибка помощника). Поэтому расширение
+    специально сделано скачиваемым файлом: архив лежит в репозитории и не требует запущенного
+    приложения.
+  </div>
+
+  <p class="foot">Никаких сетевых запросов: решатель работает локально, данные не уходят</p>
+</div>
+</body>
+</html>
