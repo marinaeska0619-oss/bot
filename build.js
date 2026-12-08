@@ -96,11 +96,15 @@ const EXT_FILES = [
   'icons/icon48.png',
   'icons/icon128.png',
   'README.md',
+  'КУДА-ВЫБРАТЬ-ПАПКУ.txt',
 ];
+// ВАЖНО: manifest.json лежит в КОРНЕ архива (без вложенной папки).
+// Иначе Chrome после распаковки видит папку uchi-bot-extension/, и если выбрать
+// родительскую папку — пишет «Файл манифеста отсутствует или недоступен».
 const extEntries = EXT_FILES
   .map((name) => {
     try {
-      return { name: `uchi-bot-extension/${name}`, data: readFileSync(join(root, 'extension', name)) };
+      return { name, data: readFileSync(join(root, 'extension', name)) };
     } catch {
       console.warn(`  пропуск (нет файла): extension/${name}`);
       return null;
@@ -113,6 +117,8 @@ if (extEntries.length) {
   const zip = buildZip(extEntries);
   writeFileSync(join(root, 'download', 'uchi-bot-extension.zip'), zip);
   outputs.push(['download/uchi-bot-extension.zip', zip]);
+  // копия рядом с dist — удобно, если качают «папку dist»
+  writeFileSync(join(root, 'dist', 'uchi-bot-extension.zip'), zip);
 }
 
 

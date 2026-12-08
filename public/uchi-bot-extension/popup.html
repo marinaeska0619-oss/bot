@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Помощник Учи.ру</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;width:330px;font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:#0e141d;color:#e9eef5}
+  header{display:flex;align-items:center;gap:9px;padding:12px 14px;background:#151d29;border-bottom:1px solid #22303f}
+  header img{width:22px;height:22px}
+  .title{font-weight:650;flex:1}
+  .badge{font-size:11px;padding:2px 7px;border-radius:6px;background:#26303f;color:#9fb0c8}
+  .badge.on{background:#153a2b;color:#5ee49b}
+  main{padding:12px 14px 14px}
+  .row{display:flex;align-items:center;gap:10px;margin:9px 0}
+  .row label{flex:1;color:#bcc8d8;font-size:13px}
+  input[type=number]{width:64px;background:#0b1119;border:1px solid #2b3a4e;color:#e9eef5;
+    border-radius:7px;padding:4px 7px;font:inherit}
+  input[type=range]{width:120px;accent-color:#3ddc97}
+  .switch{appearance:none;width:38px;height:21px;background:#2b3a4e;border-radius:20px;position:relative;
+    cursor:pointer;transition:.15s;flex:0 0 auto;margin:0}
+  .switch:checked{background:#3ddc97}
+  .switch:after{content:"";position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;
+    background:#fff;transition:.15s}
+  .switch:checked:after{left:20px}
+  .section{margin-top:14px;padding-top:12px;border-top:1px solid #1d2836}
+  .hint{color:#7d8ba1;font-size:12px;line-height:1.5}
+  .answer{margin-top:8px;padding:10px 12px;border-radius:10px;background:#0b1119;border:1px solid #22303f}
+  .answer .label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#7d8ba1;margin-bottom:3px}
+  .answer .val{font:700 20px/1.25 ui-monospace,SFMono-Regular,Menlo,monospace;color:#8ef0bb;word-break:break-word}
+  .answer .meta{font-size:11.5px;color:#7d8ba1;margin-top:3px}
+  .task{font-size:12px;color:#a9b7cb;max-height:48px;overflow:hidden;margin-bottom:6px}
+  button{font:inherit;cursor:pointer;border-radius:9px;padding:8px 11px;border:1px solid #33465f;
+    background:#1d2940;color:#dce6f5}
+  button:hover{background:#26354f}
+  button.primary{background:linear-gradient(180deg,#3ddc97,#2fae74);border:0;color:#05251a;font-weight:750}
+  button.primary:hover{filter:brightness(1.05)}
+  button:disabled{opacity:.45;cursor:default}
+  .btns{display:flex;gap:7px;margin-top:10px}
+  .btns button{flex:1}
+  .banner{padding:9px 11px;border-radius:9px;background:#2a2210;border:1px solid #463a1a;color:#f0cf87;
+    font-size:12px;margin-bottom:10px;display:none}
+  .banner.show{display:block}
+  a{color:#6aa9ff}
+</style>
+</head>
+<body>
+<header>
+  <img src="icons/icon48.png" alt="">
+  <span class="title">Помощник Учи.ру</span>
+  <span class="badge" id="where">проверяю…</span>
+</header>
+
+<main>
+  <div class="banner" id="banner">
+    Откройте любой урок на <b>uchi.ru</b> — панель появится справа снизу.
+    <a href="https://uchi.ru" target="_blank" rel="noopener">Открыть сайт</a>
+  </div>
+
+  <div class="row">
+    <label for="en">Включить помощника</label>
+    <input class="switch" type="checkbox" id="en">
+  </div>
+  <div class="row">
+    <label for="dry">Только подсказки (без кликов)</label>
+    <input class="switch" type="checkbox" id="dry">
+  </div>
+  <div class="row">
+    <label for="conf">Порог уверенности</label>
+    <input type="range" id="conf" min="0.3" max="0.95" step="0.05">
+    <span id="confval" style="color:#9fb0c8;font-variant-numeric:tabular-nums;width:30px;text-align:right">0.6</span>
+  </div>
+  <div class="row">
+    <label for="next">Само «Далее»</label>
+    <input class="switch" type="checkbox" id="next">
+  </div>
+
+  <div class="section">
+    <div class="answer" id="box" style="display:none">
+      <div class="label">Найденный ответ</div>
+      <div class="task" id="task"></div>
+      <div class="val" id="val">—</div>
+      <div class="meta" id="meta"></div>
+    </div>
+    <div class="btns">
+      <button id="solve">Решить сейчас</button>
+      <button class="primary" id="answer">Ответить</button>
+    </div>
+    <p class="hint" style="margin:10px 0 0">
+      Alt+U — быстрое включение/выключение прямо на странице.
+      Настройки общие для всех вкладок учи.ру.
+    </p>
+  </div>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

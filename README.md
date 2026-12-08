@@ -46,6 +46,11 @@ Node.js и EXE не нужны: браузер сам загружает пап�
 `extension/manifest.json`. Постоянная установка в Firefox требует подписи
 в addons.mozilla.org — для себя проще юзерскрипт через Tampermonkey.
 
+**Ошибка «Файл манифеста отсутствует или недоступен для чтения»** — Chrome не нашёл
+`manifest.json` в выбранной папке. Выбирайте ту папку, где `manifest.json` лежит сразу
+(а не её родителя), и перенесите папку из OneDrive на рабочий стол: файлы «только
+онлайн» Chrome не читает. Пошагово: [download/КУДА-ВЫБРАТЬ-ПАПКУ.txt](download/КУДА-ВЫБРАТЬ-ПАПКУ.txt).
+
 Подробнее: [extension/README.md](extension/README.md) и
 [download/README.md](download/README.md).
 
@@ -176,7 +181,8 @@ build.js                        склеивает всё в dist/*.js
 npm run build              # dist/*.js + extension/content.js
 npm test                   # 27 групп тестов на решатель (node:test)
 npm run app                # локальное приложение с UI и API
-node tools/make-icons.mjs  # перегенерировать иконки расширения
+npm run icons              # перегенерировать иконки расширения
+                           # build также создаёт public/uchi-bot-extension/ — готовую папку
                            # npm run build заодно обновляет download/uchi-bot-extension.zip
 ```
 

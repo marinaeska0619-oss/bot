@@ -78,6 +78,7 @@ const EXT_FILES = [
   'icons/icon48.png',
   'icons/icon128.png',
   'README.md',
+  'КУДА-ВЫБРАТЬ-ПАПКУ.txt',
 ];
 
 async function serveExtensionZip(res) {
@@ -85,7 +86,8 @@ async function serveExtensionZip(res) {
   for (const name of EXT_FILES) {
     const full = join(ROOT, 'extension', name);
     if (!existsSync(full)) continue;
-    entries.push({ name: `uchi-bot-extension/${name}`, data: await readFile(full) });
+    // без вложенной папки: manifest.json должен быть в корне архива
+    entries.push({ name, data: await readFile(full) });
   }
   const zip = buildZip(entries);
   res.writeHead(200, {
