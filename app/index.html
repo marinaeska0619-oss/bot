@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Помощник Учи.ру — приложение</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>">
+<style>
+  :root{color-scheme:dark;--bg:#0a0f16;--card:#111823;--line:#223048;--text:#e8eef7;--muted:#8fa0b8;
+    --green:#3ddc97;--green-dim:#2f7d5b;--blue:#6aa9ff;--warn:#ffd479;--bad:#ff8a8a}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:radial-gradient(1100px 600px at 10% -10%,#16233a 0%,var(--bg) 60%);color:var(--text);
+    min-height:100vh;padding:26px 18px 60px}
+  .wrap{max-width:940px;margin:0 auto}
+  header{display:flex;align-items:center;gap:14px;margin-bottom:8px}
+  .logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,var(--green),var(--green-dim));
+    display:grid;place-items:center;font-weight:800;color:#06251a;font-size:20px}
+  h1{font-size:20px;margin:0;font-weight:680}
+  .sub{color:var(--muted);font-size:13px;margin:2px 0 0}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:20px 0 14px}
+  .tab{background:#151d2a;border:1px solid var(--line);color:#c3cfe0;border-radius:10px;padding:8px 14px;
+    cursor:pointer;font:inherit;font-size:14px}
+  .tab.active{background:#1d2c42;border-color:#3a5478;color:#fff}
+  .panel{display:none}
+  .panel.active{display:block}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px;
+    box-shadow:0 20px 50px rgba(0,0,0,.3)}
+  label{display:block;font-size:12.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:14px 0 6px}
+  textarea,input,select{width:100%;background:#0b1119;border:1px solid var(--line);color:var(--text);
+    border-radius:10px;padding:11px 13px;font:inherit;resize:vertical}
+  textarea:focus,input:focus,select:focus{outline:2px solid var(--green-dim);border-color:var(--green-dim)}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  .row > *{flex:1;min-width:180px}
+  button.go{margin-top:16px;background:linear-gradient(180deg,var(--green),#2fae74);border:0;color:#05251a;
+    font-weight:750;padding:11px 22px;border-radius:11px;cursor:pointer;font-size:15px}
+  button.go:hover{filter:brightness(1.06)}
+  button.ghost{background:#1b2534;border:1px solid var(--line);color:#cfdaea;border-radius:10px;
+    padding:9px 14px;cursor:pointer;font:inherit;font-size:14px;margin-top:10px}
+  .result{margin-top:18px;padding:16px 18px;border-radius:14px;background:#0d141d;border:1px solid #1f2d42;display:none}
+  .result.show{display:block}
+  .answer{font:700 30px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#8ef0bb;word-break:break-word}
+  .meta{color:var(--muted);font-size:13px;margin-top:6px}
+  .tag{display:inline-block;padding:2px 8px;border-radius:7px;background:#1b2431;color:#a8b8cd;font-size:12px;margin-right:6px}
+  .tag.ok{background:#153225;color:#78e6a8}
+  .tag.warn{background:#33290f;color:var(--warn)}
+  .tag.bad{background:#331a1d;color:var(--bad)}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{padding:9px 8px;border-bottom:1px solid #1b2534;text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:.04em}
+  code,kbd{background:#182132;padding:1.5px 6px;border-radius:6px;font-size:12.5px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  ol,ul{padding-left:20px}
+  li{margin:5px 0}
+  a{color:var(--blue)}
+  .hint{font-size:13px;color:var(--muted);margin-top:8px}
+  .sms{font-size:12.5px;color:var(--muted)}
+  .footer{margin-top:22px;font-size:12.5px;color:#6f7d92;text-align:center}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:14px}
+  .mini{background:#0e151f;border:1px solid #1c2739;border-radius:12px;padding:13px 15px}
+  .mini b{display:block;font-size:13px;color:#cfdaea;margin-bottom:3px}
+  .mini span{font-size:12.5px;color:var(--muted)}
+  .install-opt{border:1px solid #1d2b3d;border-radius:13px;padding:15px 17px;margin:14px 0 0;background:#0d141d}
+  .opt-head{display:flex;align-items:center;gap:9px;font-size:14px;margin-bottom:8px;flex-wrap:wrap}
+  .opt-badge{font-size:11px;padding:2px 8px;border-radius:6px;background:#26303f;color:#9fb0c8}
+  .opt-badge.green{background:#15382b;color:#5ee49b}
+  .install-opt ol{margin:8px 0 0;padding-left:20px;font-size:14px;color:#c9d6e6}
+  .install-opt li{margin:5px 0}
+  .chip{display:inline-block;background:#16202e;border:1px solid #24334a;border-radius:999px;
+    padding:5px 11px;margin:3px 4px 3px 0;font-size:12.5px;color:#b9c7da;cursor:pointer}
+  .chip:hover{border-color:#3a5478;color:#fff}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">У</div>
+    <div>
+      <h1>Помощник Учи.ру</h1>
+      <p class="sub">Локальное приложение: математика, информатика, русский и английский</p>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="solve">Решить задание</button>
+    <button class="tab" data-tab="sandbox">Песочница</button>
+    <button class="tab" data-tab="install">Установка на сайт</button>
+    <button class="tab" data-tab="help">Что умеет</button>
+  </div>
+
+  <!-- ============================ РЕШИТЬ ============================ -->
+  <section class="panel active" id="p-solve">
+    <div class="card">
+      <label for="q">Условие задания</label>
+      <textarea id="q" rows="3" placeholder="Например: Переведи 1011 из двоичной в десятичную"></textarea>
+
+      <label for="opts">Варианты ответа (если есть) — по одному в строке</label>
+      <textarea id="opts" rows="3" placeholder="11&#10;1011&#10;13&#10;3"></textarea>
+
+      <button class="go" id="go">Решить</button>
+      <button class="ghost" id="clear">Очистить</button>
+
+      <div class="result" id="res">
+        <div class="answer" id="ans">—</div>
+        <div class="meta" id="meta"></div>
+        <div class="meta" id="extra"></div>
+      </div>
+
+      <div style="margin-top:18px">
+        <div class="sms">Примеры — нажмите, чтобы подставить:</div>
+        <div id="examples"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================== ПЕСОЧНИЦА ========================== -->
+  <section class="panel" id="p-sandbox">
+    <div class="card" style="padding:0;overflow:hidden">
+      <iframe src="/demo/" style="width:100%;height:calc(100vh - 230px);min-height:560px;border:0;display:block"
+        title="Демо-урок"></iframe>
+    </div>
+    <p class="hint">Песочница: 12 карточек по всем предметам. Панель бота работает так же, как на сайте.</p>
+  </section>
+
+  <!-- =========================== УСТАНОВКА ========================== -->
+  <section class="panel" id="p-install">
+    <div class="card">
+      <h2 style="font-size:17px;margin:0 0 4px">Два способа поставить помощника в браузер</h2>
+      <p class="sub" style="margin-bottom:14px">Приложение — это песочница. Чтобы бот работал на самом учи.ру, он должен жить в браузере.</p>
+
+      <div class="install-opt">
+        <div class="opt-head">
+          <span class="opt-badge green">рекомендую</span>
+          <b>Расширение (плагин) — ставится один раз, кнопка в панели браузера</b>
+        </div>
+        <ol>
+          <li>Нажмите <b>«Скачать расширение»</b> — получите папку <code>extension/</code> (или скачайте одним zip).</li>
+          <li>Откройте <code>chrome://extensions</code> (Chrome) или <code>edge://extensions</code> (Edge).</li>
+          <li>Включите <b>«Режим разработчика»</b> (переключатель справа сверху).</li>
+          <li>Нажмите <b>«Загрузить распакованное расширение»</b> и выберите папку <code>extension</code>.</li>
+          <li>Иконка <b>✓ Помощник Учи.ру</b> появится справа в панели браузера. Откройте урок на uchi.ru и нажмите иконку.</li>
+        </ol>
+        <div class="row">
+          <a class="ghost" style="text-decoration:none;text-align:center" href="/download/uchi-bot-extension.zip" download>
+            Скачать расширение (zip)
+          </a>
+          <a class="ghost" style="text-decoration:none;text-align:center" href="/download/">Что внутри и как обновить</a>
+        </div>
+      </div>
+
+      <div class="install-opt">
+        <div class="opt-head">
+          <span class="opt-badge">по желанию</span>
+          <b>Юзерскрипт (Tampermonkey) — если не хотите ставить расширение</b>
+        </div>
+        <ol>
+          <li>Поставьте <b>Tampermonkey</b> из магазина расширений.</li>
+          <li>Откройте файл ниже — Tampermonkey предложит установить.</li>
+        </ol>
+        <div class="row">
+          <a class="ghost" style="text-decoration:none;text-align:center" href="/dist/uchi-bot.user.js" download>
+            Скачать uchi-bot.user.js
+          </a>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="mini"><b>Alt+U</b><span>включить / выключить прямо на странице урока</span></div>
+        <div class="mini"><b>Только подсказки</b><span>по умолчанию: бот не кликает без вашего согласия</span></div>
+        <div class="mini"><b>Значок на иконке</b><span>«on» — помощник активен на этой вкладке</span></div>
+      </div>
+
+      <p class="hint" style="margin-top:16px">
+        Расширение не требует Node.js и EXE: это обычная папка, которую браузер загружает сам.
+        Обновить — нажать «Обновить» на карточке расширения в <code>chrome://extensions</code>.
+      </p>
+    </div>
+  </section>
+
+  <!-- ============================= ПОМОЩЬ ============================ -->
+  <section class="panel" id="p-help">
+    <div class="card">
+      <h2 style="font-size:17px;margin:0 0 10px">Поддерживаемые задания</h2>
+      <table>
+        <tr><th>Предмет</th><th>Что решает</th></tr>
+        <tr><td><b>Математика</b></td><td>арифметика со скобками и дробями, степени, сравнение дробей, линейные
+          уравнения, проценты, перевод единиц, НОД/НОК, делимость и простые числа, скорость / время / путь,
+          цена / количество / стоимость, периметр и площадь, «в N раз больше», числовые последовательности</td></tr>
+        <tr><td><b>Информатика</b></td><td>перевод между системами счисления (2 / 8 / 10 / 16), единицы информации
+          (бит, байт, Кбайт, Мбайт), логика (И / ИЛИ / НЕ, истина / ложь), трассировка простого алгоритма,
+          мощность алфавита и количество информации</td></tr>
+        <tr><td><b>Русский</b></td><td>слоги, количество букв и звуков, части речи, ударения (словарь школьных слов),
+          орфограммы жи/ши, ча/ща, чк/чн, непроизносимые согласные, ь после шипящих, перенос слов,
+          «не» с глаголами</td></tr>
+        <tr><td><b>Английский</b></td><td>неправильные глаголы (V2 / V3), степени сравнения, артикли a/an,
+          Present Simple и Present Continuous, 3-е лицо, множественное число, числа словами и порядковые,
+          перевод базовых слов</td></tr>
+      </table>
+
+      <p class="hint" style="margin-top:16px">
+        Бот не выдумывает ответ: если правило не сработало или уверенность ниже порога, задание пропускается.
+        Тексты, аудирование и задания по картинкам не поддерживаются.
+      </p>
+    </div>
+  </section>
+
+  <p class="footer">Локальное приложение · версия 2.0 · работает офлайн, данные никуда не отправляются</p>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const tabs = [...document.querySelectorAll('.tab')];
+tabs.forEach((t) => t.addEventListener('click', () => {
+  tabs.forEach((x) => x.classList.toggle('active', x === t));
+  document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-' + t.dataset.tab));
+}));
+
+const EXAMPLES = [
+  'Переведи 1011 из двоичной в десятичную',
+  'Сколько байт в 2 Кбайтах',
+  'В каком слове пишется жи: жираф, чашка, чудо',
+  'Сколько слогов в слове «молоко»',
+  'Вторая форма глагола go',
+  'Третья форма глагола write',
+  'Реши уравнение: 3x + 5 = 20',
+  'Найди 20% от 150',
+  'Переведи 3 м в сантиметры',
+  'Машина проехала 180 км за 3 часа. Найди скорость',
+  'Напиши множественное число: box',
+  'Продолжи последовательность 2, 4, 8, 16',
+];
+const exBox = $('#examples');
+for (const ex of EXAMPLES) {
+  const chip = document.createElement('span');
+  chip.className = 'chip';
+  chip.textContent = ex.length > 42 ? ex.slice(0, 40) + '…' : ex;
+  chip.title = ex;
+  chip.addEventListener('click', () => { $('#q').value = ex; $('#q').focus(); });
+  exBox.appendChild(chip);
+}
+
+async function solveNow() {
+  const text = $('#q').value.trim();
+  const options = $('#opts').value.split('\n').map((s) => s.trim()).filter(Boolean);
+  const box = $('#res');
+  if (!text) {
+    box.classList.add('show');
+    $('#ans').textContent = '—';
+    $('#meta').textContent = 'Введите условие задания';
+    $('#extra').textContent = '';
+    return;
+  }
+  $('#ans').textContent = '…';
+  $('#meta').textContent = 'Решаю';
+  $('#extra').textContent = '';
+  box.classList.add('show');
+
+  try {
+    const res = await fetch('/api/solve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text, options }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      $('#ans').textContent = '—';
+      $('#meta').innerHTML = '<span class="tag bad">не распознано</span> ' + (data.reason || data.error || '');
+      return;
+    }
+    $('#ans').textContent = data.answer;
+    const conf = Number(data.confidence || 0);
+    const cls = conf >= 0.8 ? 'ok' : conf >= 0.6 ? 'warn' : 'bad';
+    $('#meta').innerHTML =
+      `<span class="tag ${cls}">уверенность ${conf.toFixed(2)}</span>` +
+      `<span class="tag">${data.kind}</span>` +
+      (data.rule ? `<span class="tag">правило: ${data.rule}</span>` : '') +
+      (data.explain ? ` <span class="sms">${data.explain}</span>` : '');
+    if (Array.isArray(data.alt) && data.alt.length) {
+      $('#extra').textContent = 'Другие записи того же ответа: ' + data.alt.slice(0, 6).join(' · ');
+    } else {
+      $('#extra').textContent = '';
+    }
+    if (options.length) {
+      const i = data.optionIndex;
+      $('#extra').textContent += (i >= 0 ? `  Вариант №${i + 1}: «${options[i]}»` : '  (ни один вариант не совпал)');
+    }
+  } catch (e) {
+    $('#ans').textContent = '—';
+    $('#meta').textContent = 'Ошибка: ' + e.message;
+  }
+}
+
+$('#go').addEventListener('click', solveNow);
+$('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) solveNow(); });
+$('#clear').addEventListener('click', () => {
+  $('#q').value = '';
+  $('#opts').value = '';
+  $('#res').classList.remove('show');
+  $('#q').focus();
+});
+$('#copy-url').addEventListener('click', async () => {
+  const p = location.origin + '/dist/uchi-bot.user.js';
+  try { await navigator.clipboard.writeText(p); $('#copy-url').textContent = 'Скопировано ✓'; }
+  catch { $('#copy-url').textContent = p; }
+});
+</script>
+</body>
+</html>

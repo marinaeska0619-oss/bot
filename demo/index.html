@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Демо — карточки как на Учи.ру</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:radial-gradient(1200px 700px at 15% -10%,#1d2b45 0%,#0b1018 55%,#080b11 100%);color:#e8eef7;
+    display:flex;flex-direction:column;align-items:center;padding:28px 18px 140px}
+  header{width:100%;max-width:760px;display:flex;align-items:center;gap:12px;margin-bottom:18px}
+  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#3ddc97,#2f7d5b);
+    display:grid;place-items:center;font-weight:800;color:#06251a}
+  h1{font-size:17px;margin:0;font-weight:650}
+  .sub{font-size:13px;color:#8fa0b8;margin:0}
+  .card{width:100%;max-width:760px;background:#111823;border:1px solid #223048;border-radius:18px;
+    padding:22px 24px;box-shadow:0 24px 60px rgba(0,0,0,.35)}
+  .progress{display:flex;gap:6px;margin-bottom:18px}
+  .pip{height:5px;flex:1;border-radius:4px;background:#233149}
+  .pip.done{background:#3ddc97}
+  .card h2{font-size:19px;margin:0 0 4px;font-weight:650;line-height:1.35}
+  .hint{color:#8fa0b8;font-size:13px;margin-bottom:16px}
+  .options{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+  .option{background:#1a2434;border:1px solid #2b3b56;color:#e8eef7;border-radius:12px;padding:14px 16px;
+    font-size:17px;font-weight:600;cursor:pointer;transition:.12s;text-align:center}
+  .option:hover{background:#22314a;border-color:#3d5378}
+  .option.chosen{border-color:#3ddc97;background:#16342a}
+  .option.wrong{border-color:#ff7a7a;background:#3a1e22;animation:shake .3s}
+  @keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+  .freeform{width:100%;padding:14px 16px;font-size:19px;border-radius:12px;border:1px solid #2b3b56;
+    background:#0c1219;color:#e8eef7;font-family:ui-monospace,Menlo,monospace}
+  .freeform:focus{outline:2px solid #2f7d5b;border-color:#2f7d5b}
+  .footer{display:flex;align-items:center;gap:12px;margin-top:18px;flex-wrap:wrap}
+  button.action{margin-left:auto;background:linear-gradient(180deg,#3ddc97,#2fae74);border:0;color:#05251a;
+    font-weight:750;padding:11px 22px;border-radius:11px;cursor:pointer;font-size:15px}
+  button.action:disabled{opacity:.45;cursor:default}
+  .verdict{font-weight:700;font-size:15px}
+  .ok{color:#3ddc97}.bad{color:#ff8a8a}
+  .note{width:100%;max-width:760px;color:#7d8ba1;font-size:12.5px;margin-top:14px;line-height:1.6}
+  code{background:#182132;padding:1px 5px;border-radius:5px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">У</div>
+  <div>
+    <h1>Демо-урок — карточки как на Учи.ру</h1>
+    <p class="sub">Проверьте бота здесь, прежде чем запускать на сайте</p>
+  </div>
+</header>
+
+<div class="card" id="card">
+  <div class="progress" id="progress"></div>
+  <h2 id="question">Загрузка…</h2>
+  <div class="hint" id="hint"></div>
+  <div id="answerArea"></div>
+  <div class="footer">
+    <span class="verdict" id="verdict"></span>
+    <button class="action" id="next">Дальше →</button>
+  </div>
+</div>
+
+<p class="note">
+  Это локальная песочница: никаких запросов к учи.ру не делается. Панель бота справа снизу —
+  та же, что ставится на сайт. Включите «Включить», оставьте «Только подсказки» для проверки
+  или выключите его, чтобы бот сам кликал варианты и нажимал «Дальше».
+</p>
+
+<script src="../dist/core.js"></script>
+<script>
+const CARDS = [
+  // математика
+  { subject: 'Математика', type: 'choice', q: 'Вычисли: 45 : 9 + 3', options: ['7', '8', '9', '12'], answer: '8' },
+  { subject: 'Математика', type: 'choice', q: 'Найди 20% от 150', options: ['20', '30', '45', '75'], answer: '30' },
+  { subject: 'Математика', type: 'input', q: 'Реши уравнение: 3x + 5 = 20', answer: '5' },
+  { subject: 'Математика', type: 'input', q: 'Периметр квадрата со стороной 7', answer: '28' },
+  { subject: 'Математика', type: 'choice', q: 'Продолжи последовательность: 2, 4, 8, 16, …', options: ['18', '24', '32', '64'], answer: '32' },
+  // информатика
+  { subject: 'Информатика', type: 'choice', q: 'Переведи 1011 из двоичной в десятичную', options: ['11', '1011', '13', '3'], answer: '11' },
+  { subject: 'Информатика', type: 'input', q: 'Сколько байт в 2 Кбайтах', answer: '2048' },
+  { subject: 'Информатика', type: 'choice', q: 'Вычисли: 1 и 0', options: ['0', '1'], answer: '0' },
+  // русский
+  { subject: 'Русский', type: 'choice', q: 'В каком слове пишется жи?', options: ['жираф', 'чашка', 'чудо'], answer: 'жираф' },
+  { subject: 'Русский', type: 'input', q: 'Сколько слогов в слове «молоко»', answer: '3' },
+  { subject: 'Русский', type: 'choice', q: 'Поставь ударение в слове «звонит»', options: ['звОнит', 'звонИт', 'звониТ'], answer: 'звонИт' },
+  // английский
+  { subject: 'Английский', type: 'input', q: 'Вторая форма глагола go', answer: 'went' },
+  { subject: 'Английский', type: 'choice', q: 'Вставь a или an: apple', options: ['a apple', 'an apple'], answer: 'an apple' },
+  { subject: 'Английский', type: 'input', q: 'Напиши множественное число: box', answer: 'boxes' },
+];
+
+let idx = 0;
+let solved = false;
+
+const $ = (id) => document.getElementById(id);
+
+function render() {
+  const c = CARDS[idx];
+  solved = false;
+  $('verdict').textContent = '';
+  $('next').disabled = false;
+  $('progress').innerHTML = CARDS.map((_, i) =>
+    `<div class="pip ${i < idx ? 'done' : ''}"></div>`).join('');
+  $('question').textContent = c.q;
+  $('hint').textContent = `${c.subject} · ` + (c.type === 'choice'
+    ? 'выберите один вариант ответа'
+    : 'введите ответ в поле');
+
+  if (c.type === 'choice') {
+    $('answerArea').innerHTML = `<div class="options">${
+      c.options.map((o) => `<button class="option" type="button">${o}</button>`).join('')
+    }</div>`;
+    [...$('answerArea').querySelectorAll('.option')].forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (solved) return;
+        const val = btn.textContent.trim();
+        if (matches(val, c.answer)) {
+          btn.classList.add('chosen');
+          solved = true;
+          $('verdict').className = 'verdict ok';
+          $('verdict').textContent = 'Верно ✔';
+        } else {
+          btn.classList.add('wrong');
+          $('verdict').className = 'verdict bad';
+          $('verdict').textContent = 'Неверно ✘';
+        }
+      });
+    });
+  } else {
+    $('answerArea').innerHTML = '<input class="freeform" id="free" placeholder="Ответ" autocomplete="off">';
+    $('free').addEventListener('keyup', (e) => {
+      if (e.key === 'Enter') checkInput();
+    });
+    $('free').addEventListener('input', checkInput);
+  }
+}
+
+function normalize(s) {
+  return String(s).trim().toLowerCase().replace(',', '.').replace(/\s+/g,'')
+    .replace(/км\/ч|см|м|кг|г/gi,'');
+}
+
+function matches(given, expected) {
+  if (normalize(given) === normalize(expected)) return true;
+  // «2048 байт» и «2048»
+  const num = (x) => (String(x).match(/-?\d+(?:[.,]\d+)?/) || [''])[0].replace(',', '.');
+  return num(given) !== '' && num(given) === num(expected);
+}
+
+function checkInput() {
+  const c = CARDS[idx];
+  const el = $('free');
+  if (!el) return;
+  if (matches(el.value, c.answer)) {
+    solved = true;
+    el.style.borderColor = '#3ddc97';
+    $('verdict').className = 'verdict ok';
+    $('verdict').textContent = 'Верно ✔';
+  }
+}
+
+$('next').addEventListener('click', () => {
+  idx = (idx + 1) % CARDS.length;
+  render();
+});
+
+render();
+</script>
+<script src="../dist/panel.js"></script>
+</body>
+</html>

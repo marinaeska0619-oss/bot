@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Помощник Учи.ру — старт</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>">
+<style>
+  :root{color-scheme:dark;--bg:#080d14;--card:#101823;--line:#1f2c40;--text:#e8eef7;--muted:#8b9ab0;
+    --green:#3ddc97;--green-dim:#2f7d5b;--blue:#6aa9ff;--violet:#a78bfa;--amber:#ffce6a;--pink:#ff8fb1}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;padding:40px 20px 60px;
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color:var(--text);
+    background:radial-gradient(1200px 700px at 12% -12%,#182740 0%,#0a1017 55%,var(--bg) 100%)}
+  .wrap{max-width:860px;margin:0 auto}
+  header{display:flex;align-items:center;gap:15px;margin-bottom:6px}
+  .logo{width:50px;height:50px;border-radius:14px;background:linear-gradient(135deg,var(--green),var(--green-dim));
+    display:grid;place-items:center;font-weight:800;color:#06251a;font-size:22px;
+    box-shadow:0 10px 26px rgba(61,220,151,.25)}
+  h1{margin:0;font-size:23px;letter-spacing:-.01em}
+  .sub{color:var(--muted);font-size:13.5px;margin:3px 0 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin-top:26px}
+  a.card{display:block;text-decoration:none;color:inherit;background:var(--card);border:1px solid var(--line);
+    border-radius:16px;padding:18px 19px;transition:.15s;box-shadow:0 14px 34px rgba(0,0,0,.28)}
+  a.card:hover{transform:translateY(-2px);border-color:#33507a;background:#131d2a}
+  .card h2{font-size:15.5px;margin:0 0 5px;display:flex;align-items:center;gap:8px}
+  .card p{margin:0;color:var(--muted);font-size:13px}
+  .ico{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-size:14px;flex:0 0 auto}
+  .c-green{background:#15382b;color:var(--green)}
+  .c-blue{background:#16273f;color:var(--blue)}
+  .c-violet{background:#241d3b;color:var(--violet)}
+  .c-amber{background:#33290f;color:var(--amber)}
+  .c-pink{background:#351c26;color:var(--pink)}
+  .subjects{display:flex;gap:7px;flex-wrap:wrap;margin-top:22px}
+  .pill{font-size:12px;color:#b7c6da;background:#131c28;border:1px solid #233047;border-radius:999px;padding:5px 11px}
+  .note{margin-top:26px;padding:14px 16px;border-radius:13px;background:#0e151e;border:1px solid #1b2739;
+    color:var(--muted);font-size:12.8px;line-height:1.65}
+  code{background:#182132;padding:1.5px 6px;border-radius:6px;font-size:12.5px}
+  .foot{margin-top:26px;font-size:12px;color:#67748a;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">У</div>
+    <div>
+      <h1>Помощник Учи.ру</h1>
+      <p class="sub">Решает карточки: математика, информатика, русский и английский</p>
+    </div>
+  </header>
+
+  <div class="subjects">
+    <span class="pill">математика</span>
+    <span class="pill">информатика</span>
+    <span class="pill">русский язык</span>
+    <span class="pill">английский язык</span>
+    <span class="pill">13 правил · офлайн</span>
+  </div>
+
+  <div class="grid">
+    <a class="card" href="/extension/">
+      <h2><span class="ico c-green">✧</span> Расширение для браузера <span class="pill" style="margin-left:2px">рекомендую</span></h2>
+      <p>Плагин в панели браузера: ставится один раз, Node.js и EXE не нужны. Скачать zip и инструкция.</p>
+      <p style="margin-top:7px"><a href="/download/uchi-bot-extension.zip" download style="color:#3ddc97;text-decoration:none;font-size:12.5px">↓ скачать без приложения (файл в репозитории)</a></p>
+    </a>
+    <a class="card" href="/app/">
+      <h2><span class="ico c-green">▸</span> Открыть приложение</h2>
+      <p>Поле для задания, разбор ответа по шагам, песочница и инструкция по установке.</p>
+    </a>
+    <a class="card" href="/demo/">
+      <h2><span class="ico c-blue">◇</span> Песочница урока</h2>
+      <p>14 карточек по всем предметам. Панель бота работает так же, как на сайте.</p>
+    </a>
+    <a class="card" href="/dist/uchi-bot.user.js">
+      <h2><span class="ico c-violet">↓</span> Юзерскрипт (Tampermonkey)</h2>
+      <p>Файл для Tampermonkey — именно он автоматизирует карточки на учи.ру.</p>
+    </a>
+    <a class="card" href="/EXE.html">
+      <h2><span class="ico c-amber">▣</span> EXE для Windows</h2>
+      <p>Как получить и запустить готовое приложение одним файлом.</p>
+    </a>
+    <a class="card" href="/README.md">
+      <h2><span class="ico c-pink">✎</span> Инструкция</h2>
+      <p>Что умеет бот, какие ограничения, как добавить своё правило.</p>
+    </a>
+  </div>
+
+  <div class="note">
+    <b>Если открыт обычный сервер файлов</b> (<code>python -m http.server</code>), приложение и песочница
+    работают, но <code>/api/solve</code> недоступен. Полноценно — через <code>npm run app</code>
+    или <code>uchi-bot.exe</code>: там сервер сам собирает свежие файлы и открывает эту страницу.
+  </div>
+
+  <p class="foot">Данные не покидают ваш компьютер · ничего не отправляется на сторонние сервера</p>
+</div>
+</body>
+</html>

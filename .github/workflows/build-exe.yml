@@ -1,0 +1,142 @@
+name: Собрать EXE
+
+# Запускается вручную (Actions → Собрать EXE → Run workflow)
+# и при каждом теге вида v*.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows .exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Собрать dist и прогнать тесты
+        run: |
+          npm run build
+          npm test
+
+      - name: Создать самораспаковывающийся архив (IExpress)
+        shell: cmd
+        run: |
+          copy /Y exe\app.ps1 payload\app.ps1 2>nul || (mkdir payload && copy /Y exe\app.ps1 payload\app.ps1)
+          mkdir payload\app 2>nul
+          mkdir payload\dist 2>nul
+          mkdir payload\demo 2>nul
+          copy /Y app\*.js payload\app\
+          copy /Y app\*.html payload\app\
+          copy /Y dist\*.js payload\dist\
+          copy /Y demo\*.html payload\demo\
+          copy /Y package.json payload\
+          copy /Y README.md payload\
+          if exist build.js copy /Y build.js payload\
+          if exist src xcopy /E /I /Y src payload\src
+          del /Q payload\app.ps1
+          copy /Y exe\app.ps1 payload\app.ps1
+
+      - name: Упаковать в .exe
+        shell: pwsh
+        run: |
+          $sed = @"
+          [Version]
+          Class=IEXPRESS
+          SEDVersion=3
+          [Options]
+          PackagePurpose=InstallApp
+          ShowInstallProgramWindow=0
+          HideExtractAnimation=1
+          UseLongFileName=1
+          InsideCompressed=0
+          CAB_FixedSize=0
+          CAB_ResvCodeSigning=0
+          RebootMode=N
+          InstallPrompt=%InstallPrompt%
+          DisplayLicense=%DisplayLicense%
+          FinishMessage=%FinishMessage%
+          TargetName=%TargetName%
+          FriendlyName=%FriendlyName%
+          AppLaunched=%AppLaunched%
+          PostInstallCmd=%PostInstallCmd%
+          AdminQuietInstCmd=%AdminQuietInstCmd%
+          UserQuietInstCmd=%UserQuietInstCmd%
+          SourceFiles=SourceFiles
+          [Strings]
+          InstallPrompt=
+          DisplayLicense=
+          FinishMessage=
+          TargetName=$PWD\uchi-bot.exe
+          FriendlyName=Помощник Учи.ру
+          AppLaunched=powershell -NoProfile -ExecutionPolicy Bypass -File app.ps1
+          PostInstallCmd=<None>
+          AdminQuietInstCmd=
+          UserQuietInstCmd=
+          FILE0="app.ps1"
+          [SourceFiles]
+          SourceFiles0=$PWD\payload\
+          [SourceFiles0]
+          %FILE0%
+          "@
+          Set-Content -Path iexpress.sed -Value $sed -Encoding Unicode
+          # добавляем все файлы payload в SED
+          $files = Get-ChildItem -Recurse -File payload | ForEach-Object { $_.FullName.Substring((Join-Path $PWD 'payload').Length + 1) }
+          $extra = ($files | ForEach-Object -Begin { $i = 1 } -Process { "FILE$i=`"$_`""; $i++ }) -join "`r`n"
+          $sed = $sed -replace 'FILE0="app.ps1"', ($extra)
+          Set-Content -Path iexpress.sed -Value $sed -Encoding Unicode
+          Start-Process iexpress -ArgumentList '/N','iexpress.sed' -Wait -NoNewWindow
+          if (-not (Test-Path uchi-bot.exe)) { throw 'IExpress не создал exe' }
+
+      - name: Проверить, что файл появился
+        shell: pwsh
+        run: |
+          Get-Item uchi-bot.exe | Format-List Name, Length
+
+      - name: Выложить артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: uchi-bot-windows
+          path: |
+            uchi-bot.exe
+            dist/uchi-bot.user.js
+
+      - name: Приложить к релизу (если это тег)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            uchi-bot.exe
+            dist/uchi-bot.user.js
+
+  linux:
+    name: Linux AppImage-подобный архив
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Собрать
+        run: npm run build && npm test
+      - name: Упаковать
+        run: |
+          mkdir -p release/uchi-bot
+          cp -r app dist demo package.json README.md build.js src release/uchi-bot/
+          cp exe/uchi-bot.sh release/uchi-bot/start.sh
+          chmod +x release/uchi-bot/start.sh
+          cd release && zip -r ../uchi-bot-linux.zip uchi-bot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uchi-bot-linux
+          path: |
+            uchi-bot-linux.zip
+            dist/uchi-bot.user.js
