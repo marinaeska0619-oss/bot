@@ -108,3 +108,35 @@ test('вёрстка с role=radio тоже даёт варианты', () => {
   assert.deepEqual(texts, ['54', '56', '64']);
   w.close();
 });
+
+test('задание внутри iframe тоже находится (и это видно в диагностике)', () => {
+  const w = mount(`<div class="shell"><span class="counter">4</span><iframe id="f"></iframe></div>`);
+  const frame = w.document.getElementById('f');
+  frame.contentDocument.body.innerHTML = `
+    <div class="exercise">
+      <p>Сколько будет 7 · 8?</p>
+      <div class="row"><div role="radio">54</div><div role="radio">56</div></div>
+    </div>`;
+  // jsdom не считает размеры у документов фреймов — патчим и там
+  frame.contentWindow.Element.prototype.getBoundingClientRect = () => ({
+    x: 0, y: 10, top: 10, left: 0, right: 100, bottom: 40, width: 100, height: 30,
+  });
+
+  const task = bot(w).collectTaskText();
+  assert.match(task, /7 · 8/, 'условие должно прийти из iframe');
+  assert.equal(bot(w).collectOptions().length, 2, 'варианты тоже из iframe');
+  assert.match(bot(w).diagnostics(), /iframe: 1/);
+  w.close();
+});
+
+test('фреймовый модуль собран и подключён в манифест', () => {
+  const mf = JSON.parse(readFileSync(join(root, 'extension', 'manifest.json'), 'utf8'));
+  const frames = mf.content_scripts.find((cs) => cs.js.includes('frames.js'));
+  assert.ok(frames, 'frames.js есть в content_scripts');
+  assert.equal(frames.all_frames, true, 'фреймовый скрипт грузится во все фреймы');
+  const src = readFileSync(join(root, 'extension', 'frames.js'), 'utf8');
+  for (const needle of ['frame-peek', 'frame-answer', 'collectTaskText']) {
+    assert.ok(src.includes(needle), `в frames.js есть ${needle}`);
+  }
+  assert.ok(content.includes('uchi-bot:frame-peek'), 'content.js принимает снимки из фреймов');
+});

@@ -1,0 +1,370 @@
+/* Сгенерировано 2026-12-08 — правьте src/ и запускайте npm run build */
+/* Помощник Учи.ру — модуль для вложенных фреймов */
+/**
+ * Тестовый модуль расширения: запускается в КАЖДОМ фрейме (all_frames).
+ *
+ * Зачем: учи.ру часто рисует задание внутри iframe, а панель расширения
+ * живёт в верхнем документе. Здесь мы:
+ *   1) ждём, пока в этом документе появится осмысленное задание;
+ *   2) отправляем его наверх (postMessage) — content.js соберёт всё в кучу;
+ *   3) принимаем обратно готовый ответ и кликаем вариант / вводим текст.
+ *
+ * Панель здесь не создаётся — только работа с DOM.
+ */
+(function () {
+  'use strict';
+
+  const BOT = 'uchi-bot';
+  const FRAME_ID = (() => {
+    try {
+      return `${window.name || ''}|${location.href}`.slice(0, 200);
+    } catch {
+      return 'frame';
+    }
+  })();
+
+  // Настройки приходят от content.js верхнего документа
+  const cfg = {
+    enabled: false,
+    dryRun: false,
+    minConfidence: 0.6,
+    clickDelayMs: 250,
+    selectors: {},
+  };
+
+  const state = {
+    lastKey: '',
+    lastSent: 0,
+    solvedKeys: new Set(),
+    attempts: new Map(),
+    pendingKey: '',
+    pendingUntil: 0,
+  };
+
+  /* ---------------- утилиты DOM ---------------- */
+
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el);
+    const op = st.opacity === '' || st.opacity == null ? 1 : Number(st.opacity);
+    return st.visibility !== 'hidden' && st.display !== 'none' && op > 0.05;
+  };
+
+  const textOf = (el) => {
+    if (!el) return '';
+    const raw = typeof el.innerText === 'string' && el.innerText ? el.innerText : el.textContent || '';
+    return raw.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  };
+
+  const buttonLabel = (el) =>
+    textOf(el).toLowerCase().replace(/[^a-zа-яё0-9 ]/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  const isVisibleAny = (el) => isVisible(el);
+
+  /** shadow-корни этого документа */
+  function shadowRoots() {
+    const out = [];
+    let all = [];
+    try {
+      all = [...document.querySelectorAll('*')];
+    } catch {
+      all = [];
+    }
+    for (const el of all) if (el.shadowRoot) out.push(el.shadowRoot);
+    return out;
+  }
+
+  function qsa(selector) {
+    const out = [];
+    const seen = new Set();
+    for (const root of [document, ...shadowRoots()]) {
+      let found = [];
+      try {
+        found = [...root.querySelectorAll(selector)];
+      } catch {
+        continue;
+      }
+      for (const el of found) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (isVisibleAny(el)) out.push(el);
+      }
+    }
+    return out;
+  }
+
+  const sel = (key) => {
+    const custom = (cfg.selectors || {})[key];
+    if (custom && String(custom).trim()) return custom;
+    return DEFAULT_SEL[key];
+  };
+
+  const DEFAULT_SEL = {
+    task: 'h1,h2,h3,legend,[class*="task" i],[class*="exercise" i],[class*="quest" i],[class*="problem" i],[class*="card" i],[class*="text" i],[class*="title" i]',
+    option: 'button,[role="button"],[role="radio"],[role="option"],.btn,li,[class*="option" i],[class*="answer" i],[class*="variant" i],[class*="choice" i],[class*="card" i]',
+    input: 'input[type="text"],input:not([type]),textarea,[contenteditable="true"]',
+    submit: 'button,[role="button"],.btn,[class*="submit" i],[class*="check" i]',
+  };
+
+  const CONTROL_WORDS =
+    /^(далее|дальше|продолжить|ответить|проверить|готово|назад|next|submit|check|отмена|пропустить|начать|старт|выйти|закрыть|меню|профиль|настройки)$/;
+
+  function collectOptionNodes() {
+    const nodes = qsa(sel('option')).filter((el) => {
+      if (!isVisible(el)) return false;
+      const t = textOf(el);
+      if (!t || t.length > 80) return false;
+      if (CONTROL_WORDS.test(t.toLowerCase())) return false;
+      if (CONTROL_WORDS.test(buttonLabel(el))) return false;
+      if (/^(урок|задание|вопрос|тема|номер|шаг|part|step)\b/i.test(t)) return false;
+      return true;
+    });
+    const groups = new Map();
+    for (const el of nodes) {
+      const p = el.parentElement;
+      if (!p) continue;
+      if (!groups.has(p)) groups.set(p, []);
+      groups.get(p).push(el);
+    }
+    let best = null;
+    for (const [parent, list] of groups) {
+      const uniq = [...new Set(list)];
+      if (uniq.length < 2 || uniq.length > 8) continue;
+      const top = uniq.filter((el) => !uniq.some((o) => o !== el && o.contains(el)));
+      if (top.length < 2) continue;
+      const cls = String(parent.className || '');
+      const score = top.length + (/answer|option|variant|choice|card|grid/i.test(cls) ? 6 : 0);
+      if (!best || score > best.score) best = { items: top, score };
+    }
+    return best ? best.items : [];
+  }
+
+  const collectInputs = () => qsa(sel('input')).filter((el) => !el.readOnly && !el.disabled);
+
+  function textWithout(el, exclude) {
+    if (!el) return '';
+    const parts = [];
+    try {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const p = node.parentElement;
+          if (!p) return NodeFilter.FILTER_REJECT;
+          const tag = p.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+            return NodeFilter.FILTER_REJECT;
+          }
+          if (exclude.some((ex) => ex === p || ex.contains(p))) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      let n;
+      let guard = 0;
+      while ((n = walk.nextNode()) && guard++ < 3000) if (n.nodeValue.trim()) parts.push(n.nodeValue.trim());
+    } catch {
+      return textOf(el);
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function stripNumerals(text, optionTexts) {
+    let t = ` ${text} `;
+    for (const ot of optionTexts) {
+      if (!ot || ot.length > 40) continue;
+      const esc = ot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      t = t.replace(new RegExp(`(^|\\s)${esc}(?=\\s|$)`, 'g'), ' ');
+    }
+    return t
+      .replace(/^(№|#)?\s*\d{1,3}[.)]?\s+/g, ' ')
+      .replace(/\s+(№|#)?\s*\d{1,3}[.)]?$/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  const JUNK_EXACT = new Set([
+    'далее', 'дальше', 'продолжить', 'ответить', 'проверить', 'готово', 'назад',
+    'верно', 'неверно', 'молодец', 'отлично', 'задание', 'вопрос', 'задача', 'урок',
+  ]);
+
+  function looksLikeTask(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (t.length < 4) return false;
+    if (JUNK_EXACT.has(t.toLowerCase())) return false;
+    if (/^(№|#)?\s*\d{1,3}[.)]?$/.test(t)) return false;
+    if (/^(задание|вопрос|номер|задача|урок|шаг)\s*№?\s*\d+$/i.test(t)) return false;
+    if (/(=|\+|-|−|·|\*|\/|:|<|>)/.test(t) && (t.match(/\d/g) || []).length >= 2) return true;
+    const words = t.split(' ').filter((w) => /[a-zа-яё]{2,}/i.test(w));
+    const digits = (t.match(/\d/g) || []).length;
+    if (words.length === 0 && digits < 2) return false;
+    if (words.length === 1 && t.length < 6 && digits < 2) return false;
+    return true;
+  }
+
+  /** Условие: общий предок вариантов/поля, из которого убраны сами варианты */
+  function collectTaskText() {
+    const options = collectOptionNodes();
+    const inputs = collectInputs();
+    const optionTexts = options.map(textOf).filter((t) => t && t.length <= 80);
+    const anchors = [...options, ...inputs];
+
+    if (anchors.length) {
+      let node = anchors[0].parentElement;
+      let guard = 0;
+      while (node && guard++ < 14) {
+        const inside = anchors.filter((el) => node.contains(el));
+        if (inside.length >= 2) {
+          const core = stripNumerals(textWithout(node, options), optionTexts);
+          if (looksLikeTask(core) && core.length <= 600) return core;
+        }
+        if (node === document.body) break;
+        node = node.parentElement;
+      }
+      // одиночное поле ввода — условие рядом
+      if (inputs[0]) {
+        let cur = inputs[0].parentElement;
+        let depth = 0;
+        while (cur && depth++ < 6) {
+          const t = textWithout(cur, options);
+          if (looksLikeTask(t) && t.length <= 600) return t;
+          cur = cur.parentElement;
+        }
+      }
+    }
+
+    // перебор блоков
+    const raw = qsa(sel('task'));
+    const scored = [];
+    for (const el of raw) {
+      if (el.querySelector('input,textarea,[contenteditable="true"]')) continue;
+      const core = stripNumerals(textWithout(el, options), optionTexts);
+      if (!looksLikeTask(core) || core.length > 500) continue;
+      const digits = (core.match(/\d/g) || []).length;
+      const q = /[?？]|выбери|вычисли|найди|сколько|чему|реши|сравни|поставь|переведи|напиши|вставь|определи|запиши/i.test(core) ? 6 : 0;
+      scored.push({ core, score: digits * 2.5 + q - core.length / 60 });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.length ? scored[0].core : '';
+  }
+
+  const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
+
+  function snapshot() {
+    const taskText = collectTaskText();
+    if (!taskText) return null;
+    const options = collectOptionNodes();
+    return {
+      type: `${BOT}:frame-peek`,
+      frameId: FRAME_ID,
+      taskText,
+      options: options.map((el) => textOf(el)).slice(0, 10),
+    };
+  }
+
+  /* ---------------- клики ---------------- */
+
+  function clickHuman(el) {
+    const r = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new PointerEvent('pointerup', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.click();
+  }
+
+  function setInputValue(el, value) {
+    el.focus();
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function feedback() {
+    const t = (document.body && (document.body.innerText || '')) || '';
+    if (/неверно|неправильно|ошибка|попробуй ещё|попробуй еще/i.test(t)) return 'wrong';
+    if (/верно|правильно|молодец|отлично/i.test(t)) return 'correct';
+    return null;
+  }
+
+  function performAnswer({ answer, optionText, taskText }) {
+    if (!cfg.enabled || cfg.dryRun) return;
+    const options = collectOptionNodes();
+    const inputs = collectInputs();
+    const key = keyOf(taskText || collectTaskText());
+
+    if (options.length) {
+      const target = optionText
+        ? options.find((el) => textOf(el) === optionText || textOf(el).replace(/\s/g, '') === String(optionText).replace(/\s/g, ''))
+        : options.find((el) => textOf(el) === String(answer));
+      if (!target) return;
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      clickHuman(target);
+      setTimeout(() => {
+        const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
+        if (btn) clickHuman(btn);
+      }, 300);
+      return;
+    }
+
+    if (inputs.length) {
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      setInputValue(inputs[0], answer);
+      setTimeout(() => {
+        const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
+        if (btn) clickHuman(btn);
+      }, 300);
+    }
+  }
+
+  /* ---------------- связь с верхним документом ---------------- */
+
+  function post(payload) {
+    try {
+      window.parent.postMessage(payload, '*');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function tick() {
+    if (!cfg.enabled) return;
+    const snap = snapshot();
+    if (!snap) return;
+    if (state.solvedKeys.has(keyOf(snap.taskText))) return;
+    const now = Date.now();
+    if (now - state.lastSent < 900 && keyOf(snap.taskText) === state.lastKey) return;
+    state.lastKey = keyOf(snap.taskText);
+    state.lastSent = now;
+    post(snap);
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === `${BOT}:frame-config`) {
+      Object.assign(cfg, data.cfg || {});
+      return;
+    }
+    if (data.type === `${BOT}:frame-answer`) {
+      performAnswer(data);
+    }
+  });
+
+  let timer = null;
+  function start() {
+    clearInterval(timer);
+    timer = setInterval(tick, 900);
+    tick();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+})();
+

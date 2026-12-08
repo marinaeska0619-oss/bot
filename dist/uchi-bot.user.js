@@ -2306,6 +2306,59 @@ window.__SOLVER__ = {
     return custom && String(custom).trim() ? custom : SEL[key];
   }
 
+  /* ---------- «миры»: страница, iframe'ы и shadow DOM ----------
+   * Учи.ру грузит задания в iframe (и иногда в web-component с shadow root).
+   * Панель живёт в верхнем документе, поэтому все поиски идут не по
+   * document, а по списку корней documentRoots(): так работают и обычные
+   * страницы, и вложенные фреймы со своим DOM.
+   */
+
+  /** Все доступные корни документов: верхний + вложенные iframe (рекурсивно) */
+  function documentRoots() {
+    const out = [];
+    const seen = new Set();
+    const queue = [document];
+    while (queue.length && out.length < 12) {
+      const doc = queue.shift();
+      if (!doc || seen.has(doc)) continue;
+      seen.add(doc);
+      out.push(doc);
+      let frames = [];
+      try {
+        frames = [...doc.querySelectorAll('iframe, frame')];
+      } catch {
+        frames = [];
+      }
+      for (const f of frames) {
+        try {
+          const sub = f.contentDocument;
+          if (sub && sub.documentElement && !seen.has(sub)) queue.push(sub);
+        } catch {
+          /* cross-origin фрейм — молча пропускаем */
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Все видимые shadow root'ы на странице (web components) */
+  function shadowRoots() {
+    const out = [];
+    for (const doc of documentRoots()) {
+      let all = [];
+      try {
+        all = [...doc.querySelectorAll('*')];
+      } catch {
+        all = [];
+      }
+      for (const el of all) {
+        if (el.shadowRoot && !out.includes(el.shadowRoot)) out.push(el.shadowRoot);
+        // панель бота живёт в светлом DOM — её shadow не трогаем
+      }
+    }
+    return out;
+  }
+
   const isVisible = (el) => {
     if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
     const r = el.getBoundingClientRect();
@@ -2344,6 +2397,36 @@ window.__SOLVER__ = {
   /** «Вариант ответа» — короткий кликабельный блок, а не кнопка управления */
   const CONTROL_WORDS = /^(далее|дальше|продолжить|ответить|проверить|готово|назад|next|submit|check|отмена|пропустить|начать|старт|выйти|закрыть|меню|профиль|настройки)$/;
 
+  const scopeLimit = () => (state.lastScopeTop > 0 ? state.lastScopeTop - 8 : Infinity);
+
+  /** Элементы по селектору во всех корнях (страница + iframe + shadow) */
+  function qsa(selector, { visible = true, skipPanel = true, roots = null } = {}) {
+    const out = [];
+    const seen = new Set();
+    const list = roots || [...documentRoots(), ...shadowRoots()];
+    for (const root of list) {
+      let found = [];
+      try {
+        found = [...root.querySelectorAll(selector)];
+      } catch {
+        continue;
+      }
+      for (const el of found) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (skipPanel && el.closest('.uchi-bot-panel')) continue;
+        if (visible && !isVisible(el)) continue;
+        el.__ubiScope = root instanceof Document ? 'doc' : 'shadow';
+        out.push(el);
+      }
+    }
+    return out;
+  }
+
+  /** Есть ли внутри iframe'ов текст, то есть живут ли задания во фрейме */
+  const hasFrames = () => documentRoots().length > 1 || shadowRoots().length > 0;
+
+
   function isOptionNode(el) {
     if (!isVisible(el)) return false;
     if (el.closest('.uchi-bot-panel')) return false;
@@ -2352,6 +2435,8 @@ window.__SOLVER__ = {
     if (CONTROL_WORDS.test(t.toLowerCase())) return false;
     const label = buttonLabel(el);
     if (CONTROL_WORDS.test(label)) return false;
+    // «Урок 4», «Задание 7» — подписи, а не варианты ответа
+    if (/^(урок|задание|вопрос|тема|номер|шаг|part|step)\b/i.test(t)) return false;
     return true;
   }
 
@@ -2360,7 +2445,7 @@ window.__SOLVER__ = {
    * крупную группу из 2–8 элементов — это и есть список ответов.
    */
   function collectOptionNodes() {
-    const nodes = [...document.querySelectorAll(sel('option'))].filter(isOptionNode);
+    const nodes = qsa(sel('option')).filter(isOptionNode);
     const groups = new Map();
     for (const el of nodes) {
       const parent = el.parentElement;
@@ -2391,9 +2476,7 @@ window.__SOLVER__ = {
   }
 
   function collectInputs() {
-    return [...document.querySelectorAll(sel('input'))].filter(
-      (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
-    );
+    return qsa(sel('input'));
   }
 
   /* ---------- распознавание текста задания ---------- */
@@ -2412,7 +2495,9 @@ window.__SOLVER__ = {
     if (JUNK_EXACT.has(t.toLowerCase())) return false;
     // «4», «12)», «№ 3», «1.», «задание 4» — это номера, а не условие
     if (/^(№|#)?\s*\d{1,3}[.)]?$/.test(t)) return false;
-    if (/^(задание|вопрос|номер|задача)\s*№?\s*\d+$/i.test(t)) return false;
+    if (/^(задание|вопрос|номер|задача|урок|шаг|part|step|страница)\s*№?\s*\d+$/i.test(t)) return false;
+    // «x + 5 = 12», «7 · 8», «2/3 + 1/6» — это условие, даже если слов нет
+    if (/(=|＋|\+|-|−|·|\*|\/|:|<|>)/.test(t) && (t.match(/\d/g) || []).length >= 2) return true;
     const words = t.split(' ').filter((w) => /[a-zа-яё]{2,}/i.test(w));
     const digits = (t.match(/\d/g) || []).length;
     // либо есть настоящие слова, либо много цифр (числовое выражение)
@@ -2422,60 +2507,171 @@ window.__SOLVER__ = {
   }
 
   /** Собрать текст элемента без текстов вариантов и без кнопок */
+  /**
+   * Текст блока без поддеревьев вариантов/кнопок.
+   * Вычитать строки нельзя: вариант «5» встречается внутри «45».
+   */
+  function textWithout(el, exclude) {
+    if (!el) return '';
+    const skip = (node) => {
+      const p = node.parentElement;
+      if (!p) return true;
+      if (p.closest('.uchi-bot-panel')) return true;
+      const tag = p.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return true;
+      if (exclude.some((ex) => ex === p || ex.contains(p))) return true;
+      return false;
+    };
+    try {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => (skip(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      });
+      const parts = [];
+      let n;
+      let guard = 0;
+      while ((n = walk.nextNode()) && guard++ < 3000) {
+        const v = n.nodeValue;
+        if (v && v.trim()) parts.push(v.trim());
+      }
+      return parts.join(' ').replace(/\s+/g, ' ').trim();
+    } catch {
+      return textOf(el);
+    }
+  }
+
+  /** Убрать из текста номера заданий: «4 Вычисли…» -> «Вычисли…» */
+  function stripNumerals(text, optionTexts) {
+    let t = ` ${text} `;
+    // варианты — только целыми словами, иначе «5» съест «45»
+    for (const ot of optionTexts) {
+      if (!ot || ot.length > 40) continue;
+      const esc = ot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      t = t.replace(new RegExp(`(^|\\s)${esc}(?=\\s|$)`, 'g'), ' ');
+    }
+    return t
+      .replace(/^(№|#)?\s*\d{1,3}[.)]?\s+/g, ' ')     // номер в начале
+      .replace(/\s+(№|#)?\s*\d{1,3}[.)]?$/g, ' ')     // номер в конце
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function coreTextOf(el, optionTexts) {
     let text = textOf(el);
     for (const ot of optionTexts) {
       if (ot.length >= 2) text = text.split(ot).join(' ');
     }
-    return text.replace(/\s+/g, ' ').trim();
+    return text
+      .replace(/\b(далее|дальше|продолжить|ответить|проверить|готово|назад|next|submit|check)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /* ---------- сборка карточки из нескольких корней ---------- */
+
+  /**
+   * «Карточка» — блок, внутри которого лежит и условие, и варианты/поле ввода.
+   * Ищем ближайшего общего предка для пар «вариант ↔ другой вариант»,
+   * «поле ввода ↔ подпись рядом». Если такого блока нет — берём body
+   * того документа, где нашлись варианты.
+   *
+   * Это главный путь: он не зависит от имён классов учи.ру.
+   */
+  function findTaskCard(optionEls, inputEls) {
+    const anchors = [...optionEls, ...inputEls];
+    if (!anchors.length) return null;
+    const optionTexts = optionEls.map(textOf).filter((t) => t && t.length <= 80);
+
+    // поднимаемся от варианта к родителям: первый уровень, где текста больше,
+    // чем самих вариантов (то есть появилось условие), — и есть карточка
+    let node = anchors[0].parentElement;
+    let guard = 0;
+    while (node && guard++ < 14) {
+      const inside = anchors.filter((el) => node.contains(el));
+      if (inside.length >= 2) {
+        const raw = textWithout(node, optionEls);
+        const core = stripNumerals(raw, optionTexts);
+        // «5 8 6» — это только варианты; «Вычисли: 45 : 9 + 3» — уже условие
+        if (looksLikeTask(core)) return node;
+      }
+      if (node === node.ownerDocument.body) break;
+      node = node.parentElement;
+    }
+
+    // одиночное поле ввода: условие обычно рядом, в том же «блоке»
+    const input = inputEls[0];
+    if (input) {
+      let cur = input.parentElement;
+      let best = null;
+      let depth = 0;
+      while (cur && depth++ < 6) {
+        const t = coreTextOf(cur, []);
+        if (looksLikeTask(t)) best = cur;
+        if (t.length > 200) break;
+        cur = cur.parentElement;
+      }
+      if (best) return best;
+    }
+
+    return null;
   }
 
   /**
    * Текст задания.
    *
-   * Стратегия:
-   *  1) собираем «кандидатов» — видимые блоки с осмысленным текстом;
-   *  2) отбрасываем номера заданий, кнопки и служебные подписи;
-   *  3) среди оставшихся выбираем самый насыщенный цифрами/вопросами,
-   *     отдавая приоритет блоку, который стоит прямо над вариантами ответа.
+   * Порядок:
+   *  1) карточка (общий предок вариантов/поля) — читаем её текст без
+   *     вариантов и кнопок: это почти всегда условие;
+   *  2) если карточка не дала осмысленного текста — перебираем блоки
+   *     по всем документам (включая iframe) и shadow root'ам;
+   *  3) номера заданий, кнопки и подписи отбрасываются.
    */
   function collectTaskText() {
     const optionEls = collectOptionNodes();
+    const inputEls = collectInputs();
     const optionTexts = optionEls.map(textOf).filter((t) => t && t.length <= 80);
 
-    const raw = [...document.querySelectorAll(sel('task'))].filter(
-      (el) => isVisible(el) && !el.closest('.uchi-bot-panel'),
-    );
+    const card = findTaskCard(optionEls, inputEls);
+    if (card) {
+      const core = stripNumerals(textWithout(card, optionEls), optionTexts);
+      if (looksLikeTask(core) && core.length <= 600) {
+        state.lastScopeTop = card.getBoundingClientRect().top > 0 ? card.getBoundingClientRect().top : 0;
+        return core;
+      }
+    }
 
+    // запасной путь: перебор блоков-кандидатов по всем корням
+    const raw = qsa(sel('task'));
     const hasDigits = (el) => /\d/.test(textOf(el));
 
-    // «листовые» блоки: внутри нет другого блока с более полным текстом
     const leafy = raw.filter(
       (el) => !raw.some(
         (o) => o !== el && el.contains(o) && hasDigits(o) && textOf(o).length >= 8 && textOf(o) !== textOf(el),
       ),
     );
 
-    // блок-контейнер вариантов: от него считаем «высоту» кандидата
     let optionBoxTop = Infinity;
     if (optionEls.length) {
       const tops = optionEls.map((el) => el.getBoundingClientRect().top).filter((v) => v > 0);
       if (tops.length) optionBoxTop = Math.min(...tops);
     }
+    const scopeTop = scopeLimit();
 
     const scored = [];
     for (const el of leafy) {
-      if (el.querySelector(`:scope ${sel('input').split(',').join(', :scope ')}`)) continue;
-      const core = coreTextOf(el, optionTexts);
+      if (el.querySelector('input, textarea, [contenteditable="true"]')) continue;
+      const core = stripNumerals(textWithout(el, optionEls), optionTexts);
       if (!looksLikeTask(core)) continue;
       if (core.length > 500) continue;
 
       const digits = (core.match(/\d/g) || []).length;
       const questiony = /[?？]|выбери|вычисли|найди|сколько|чему|реши|сравни|поставь|переведи|напиши|вставь|определи|запиши/i.test(core) ? 6 : 0;
       const own = ownTextLength(el) > 0 ? 2 : 0;
-      // близость к вариантам: блок, который стоит прямо над ними, — почти всегда условие
-      let proximity = 0;
+
+      // просроченные/скрытые верхние блоки (заголовок урока, счётчик) отсекаем
       const rect = el.getBoundingClientRect();
+      if (rect.top > 0 && rect.top < scopeTop - 400) continue;
+
+      let proximity = 0;
       if (optionBoxTop !== Infinity && rect.top > 0 && rect.top <= optionBoxTop) {
         proximity = Math.max(0, 8 - (optionBoxTop - rect.top) / 40);
       }
@@ -2486,13 +2682,13 @@ window.__SOLVER__ = {
     scored.sort((a, b) => b.score - a.score);
     if (scored.length) return scored[0].core;
 
-    // запасной путь: самый крупный текстовый блок страницы без кнопок
-    const textual = raw
-      .filter((el) => !el.querySelector('button,[role="button"]'))
-      .map((el) => coreTextOf(el, optionTexts))
-      .filter((t) => looksLikeTask(t) && t.length <= 400)
-      .sort((a, b) => b.length - a.length);
-    if (textual.length) return textual[0];
+    // последняя попытка: весь текст документа, где есть варианты/поля
+    const hosts = [optionEls[0], inputEls[0]].filter(Boolean);
+    for (const host of hosts) {
+      const doc = host.ownerDocument;
+      const t = coreTextOf(doc.body, optionTexts);
+      if (looksLikeTask(t) && t.length <= 400) return t;
+    }
 
     return '';
   }
@@ -2500,14 +2696,14 @@ window.__SOLVER__ = {
   /** Найти кнопку подтверждения по тексту */
   function findSubmitButton() {
     const words = /^(ответить|проверить|готово|проверить ответ|ответ)$/;
-    return [...document.querySelectorAll(sel('submit'))].find(
+    return qsa(sel('submit'), { visible: true }).find(
       (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
     );
   }
 
   function findNextButton() {
     const words = /^(далее|дальше|продолжить|next|следующее|следующая|следующий|дальше по уроку)$/;
-    return [...document.querySelectorAll(sel('submit'))].find(
+    return qsa(sel('submit'), { visible: true }).find(
       (el) => isVisible(el) && words.test(buttonLabel(el)) && !el.closest('.uchi-bot-panel'),
     );
   }
@@ -2544,36 +2740,55 @@ window.__SOLVER__ = {
    * 2. Обратная связь: верно/неверно                              *
    * ============================================================== */
 
-  /** Текст страницы без скриптов/стилей и без нашей панели */
-  function pageText() {
-    if (typeof document.body.innerText === 'string' && document.body.innerText) {
-      return document.body.innerText;
-    }
+  /** Текст страницы без скриптов/стилей и без нашей панели (по всем корням) */
+  function pageText(root = null) {
     const parts = [];
-    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const p = node.parentElement;
-        if (!p) return NodeFilter.FILTER_REJECT;
-        const tag = p.tagName;
-        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
-          return NodeFilter.FILTER_REJECT;
-        }
-        if (p.closest('.uchi-bot-panel')) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      },
-    });
-    let n;
-    let guard = 0;
-    while ((n = walk.nextNode()) && guard++ < 4000) parts.push(n.nodeValue);
+    const docs = root ? [root] : documentRoots();
+    for (const doc of docs) {
+      if (!doc || !doc.body) continue;
+      if (root && typeof doc.body.innerText === 'string' && doc.body.innerText) {
+        parts.push(doc.body.innerText);
+        continue;
+      }
+      try {
+        const walk = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+          acceptNode(node) {
+            const p = node.parentElement;
+            if (!p) return NodeFilter.FILTER_REJECT;
+            const tag = p.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+              return NodeFilter.FILTER_REJECT;
+            }
+            if (p.closest('.uchi-bot-panel')) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          },
+        });
+        let n;
+        let guard = 0;
+        while ((n = walk.nextNode()) && guard++ < 4000) parts.push(n.nodeValue);
+      } catch {
+        /* ignore */
+      }
+    }
     return parts.join(' ').replace(/\s+/g, ' ').trim();
   }
 
+  /**
+   * Вердикт страницы: «верно» / «неверно» / null.
+   * Смотрим все документы (включая iframe с заданием) и текст рядом с
+   * выбранным вариантом — у учи.ру вердикт часто именно локальный.
+   */
   function feedback() {
-    if (!isVisible(document.body)) return null;
-    const body = pageText();
-    const tail = body.slice(-1200);
-    if (/верно|правильно|молодец|отлично|супер/i.test(tail)) return 'correct';
-    if (/неверно|неправильно|ошибка|попробуй ещё|попробуй еще/i.test(tail)) return 'wrong';
+    const texts = [];
+    for (const doc of documentRoots()) {
+      if (!doc || !doc.body || !isVisible(doc.body)) continue;
+      texts.push(pageText(doc).slice(-1500));
+    }
+    if (shadowRoots().length) texts.push(pageText().slice(-1500));
+    const body = texts.join(' \n ');
+    if (!body.trim()) return null;
+    if (/неверно|неправильно|ошибка|попробуй ещё|попробуй еще|не совсем|подумай/i.test(body)) return 'wrong';
+    if (/верно|правильно|молодец|отлично|супер|всё получилось|все получилось/i.test(body)) return 'correct';
     return null;
   }
 
@@ -2596,6 +2811,8 @@ window.__SOLVER__ = {
     blockedKey: '',
     blockedUntil: 0,
     diagnostics: '',
+    lastScopeTop: 0,
+    pendingAt: 0,
   };
 
   const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
@@ -2637,7 +2854,26 @@ window.__SOLVER__ = {
   function tick() {
     if (!cfg.enabled) return;
 
-    const taskText = collectTaskText();
+    // 1) Есть ли задание в самом документе?
+    let taskText = collectTaskText();
+    const localOk = looksLikeTask(taskText);
+
+    // 2) Если нет — ищем во фреймах и решаем «руками» фрейма.
+    if (!localOk) {
+      const frames = frameTasks().filter((f) => looksLikeTask(f.taskText));
+      if (frames.length) {
+        const best = frames.sort((a, b) => b.taskText.length - a.taskText.length)[0];
+        solveInFrame(best);
+        return;
+      }
+      // ни тут, ни во фреймах: показываем честное «не нашёл»
+      state.lastResult = null;
+      setHint(null, taskText, hasFrames()
+        ? 'Задание во фрейме — жду его текст (обновите страницу)'
+        : 'Не нашёл текст задания на странице');
+      return;
+    }
+
     const key = keyOf(taskText);
     if (!key) return;
 
@@ -2705,7 +2941,7 @@ window.__SOLVER__ = {
       state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
       state.pendingKey = '';
       state.pendingUntil = 0;
-      if ((state.attempts.get(key) || 0) >= 2) {
+      if ((state.attempts.get(key) || 0) >= 4) {
         state.blockedKey = key;
         state.blockedUntil = Date.now() + 60_000;
         setHint(null, taskText, 'Не удалось ответить — нажмите «Диагностика страницы»');
@@ -2721,10 +2957,89 @@ window.__SOLVER__ = {
     setTimeout(() => act(solved, options, optionIndex, inputs, key), cfg.clickDelayMs);
   }
 
+  /** Решение готово и задание поменялось — отвечаем, не дожидаясь тика */
+  function actSoon() {
+    if (!cfg.enabled || cfg.dryRun || state.hintOnly) return;
+    if (state.pendingKey && Date.now() - state.pendingAt < 1200) return;
+    setTimeout(() => tick(), 120);
+  }
+
+  /** Решение задачи, найденной во фрейме: считаем здесь, отвечаем там */
+  function solveInFrame(frame) {
+    const key = keyOf(frame.taskText);
+    if (state.solvedKeys.has(key)) return;
+    if (state.blockedKey === key && Date.now() < state.blockedUntil) return;
+    if (state.attempts.get(key) >= 3) return;
+
+    const custom = customAnswer(frame.taskText);
+    const solved = custom
+      ? { answer: custom, alt: [], kind: 'custom', confidence: 1, explain: 'своё правило' }
+      : solveWithOptions(frame.taskText, frame.options);
+
+    if (!solved) {
+      state.lastResult = null;
+      setHint(null, frame.taskText, 'Задание во фрейме не распознано');
+      return;
+    }
+
+    if (solved.confidence < cfg.minConfidence) {
+      state.lastResult = { ...solved, lowConfidence: true };
+      setHint(solved, frame.taskText, `Низкая уверенность (${solved.confidence.toFixed(2)}) — пропускаю`);
+      return;
+    }
+
+    let optionText = '';
+    if (frame.options.length) {
+      const idx = Solver.pickOption(solved, frame.options);
+      if (idx === -1) {
+        state.lastResult = { ...solved, noOptionMatch: true };
+        setHint(solved, frame.taskText, 'Ответ не совпал ни с одним вариантом');
+        return;
+      }
+      optionText = frame.options[idx];
+    }
+
+    setHint(solved, frame.taskText, cfg.dryRun ? 'Подсказка (клики выключены)' : 'Отвечаю во фрейме…');
+    state.lastResult = solved;
+    if (cfg.dryRun || state.hintOnly) return;
+
+    if (state.pendingKey === key && Date.now() - state.pendingAt < 4000) return;
+    if (rateLimited()) {
+      log('Лимит ответов в минуту — пауза', 'warn');
+      return;
+    }
+
+    state.pendingKey = key;
+    state.pendingAt = Date.now();
+    state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+    state.answerTimes.push(Date.now());
+    log(`Отправляю ответ во фрейм: «${optionText || solved.answer}»`);
+
+    broadcast('uchi-bot:frame-answer', {
+      answer: solved.answer,
+      optionText,
+      taskText: frame.taskText,
+    });
+
+    // фрейм мог не ответить — считаем, что задание закрыто после проверки
+    setTimeout(() => {
+      const fb = feedback();
+      if (fb === 'correct') {
+        cfg.stats.solved++;
+        state.solvedKeys.add(key);
+        saveCfg();
+        syncPanel();
+        log('Верно ✔', 'ok');
+        if (cfg.autoNext) setTimeout(maybeNext, 600);
+      }
+    }, 2500);
+  }
+
   function act(solved, options, optionIndex, inputs, key) {
     if (!cfg.enabled || cfg.dryRun) return;
     const before = feedback();
     state.pendingKey = key;
+    state.pendingAt = Date.now();
     state.pendingUntil = Date.now() + 6000;
 
     if (options.length && optionIndex >= 0) {
@@ -3049,13 +3364,23 @@ window.__SOLVER__ = {
     const solved = task ? Solver.solve(task) : null;
 
     // кандидаты в текст задания — чтобы видеть, что бот отбросил
-    const cands = [...document.querySelectorAll(sel('task'))]
-      .filter((el) => isVisible(el) && !el.closest('.uchi-bot-panel'))
+    const cands = qsa(sel('task'))
       .map((el) => ({ t: textOf(el).slice(0, 90), ok: looksLikeTask(coreTextOf(el, [])) }))
       .slice(0, 12);
 
+    const roots = documentRoots();
+    const shadows = shadowRoots();
+    const card = findTaskCard(options, inputs);
+
     const lines = [];
     lines.push('URL: ' + location.href.slice(0, 120));
+    lines.push(`iframe: ${roots.length - 1}, shadow DOM: ${shadows.length}`);
+    lines.push(`карточка задания: ${card ? '<' + card.tagName.toLowerCase() + ' class="' + String(card.className || '').slice(0, 40) + '">' : '— не найдена —'}`);
+    for (let i = 1; i < roots.length; i++) {
+      const d = roots[i];
+      const bodyLen = (d.body && (d.body.innerText || d.body.textContent) || '').trim().length;
+      lines.push(` фрейм ${i}: ${String(d.location && d.location.href || '').slice(0, 90)} · текста ${bodyLen} симв.`);
+    }
     lines.push('');
     lines.push('ЗАДАНИЕ: ' + (task || '— не найдено —'));
     lines.push('похоже на задание: ' + (looksLikeTask(task) ? 'да' : 'НЕТ'));
@@ -3150,6 +3475,51 @@ window.__SOLVER__ = {
   });
 
   // отладочный доступ (в консоли браузера): __uchiBot.state / .feedback() / .cfg
+  /* ============================================================== *
+   * 4.1 Связь с фреймами (задания внутри iframe)                   *
+   * ============================================================== */
+
+  const framePeek = new Map(); // frameId -> {taskText, options, at}
+
+  /** Отправить настройки и ответ во фреймы (кликать нужно там, где DOM задания) */
+  function broadcast(type, payload) {
+    const targets = [...document.querySelectorAll('iframe')];
+    const msg = { type, cfg: { ...cfg, custom: undefined }, ...payload };
+    for (const f of targets) {
+      try {
+        f.contentWindow.postMessage(msg, '*');
+      } catch {
+        /* cross-origin / отсоединён */
+      }
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === 'uchi-bot:frame-peek') {
+      if (!data.taskText) return;
+      framePeek.set(data.frameId || 'frame', {
+        taskText: data.taskText,
+        options: data.options || [],
+        at: Date.now(),
+      });
+      return;
+    }
+
+    if (data.type === 'uchi-bot:frame-answer-done') {
+      log('Фрейм ответил: ' + (data.answer || ''), 'info');
+    }
+  });
+
+  /** Живые снимки из фреймов (последние 15 секунд) */
+  function frameTasks() {
+    const now = Date.now();
+    for (const [id, v] of framePeek) if (now - v.at > 15_000) framePeek.delete(id);
+    return [...framePeek.values()];
+  }
+
   window.__uchiBot = {
     state, cfg, feedback, collectOptions, collectTaskText, solveWithOptions,
     solve: (t) => Solver.solve(t || collectTaskText()),
@@ -3238,6 +3608,8 @@ window.__SOLVER__ = {
   syncPanel();
   restartLoop();
   pullExtCfg();
+  broadcast('uchi-bot:frame-config', {});
+  setInterval(() => broadcast('uchi-bot:frame-config', {}), 5000);
   notifyBadge();
   log('Панель загружена. Alt+U — старт/пауза. По умолчанию включены только подсказки.');
 })();

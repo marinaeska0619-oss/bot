@@ -68,6 +68,11 @@ const meta = [
 
 const userscriptOut = `${meta}\n${banner}\n(function () {\n'use strict';\n${coreSrc}\n${api}\n${uiBody}\n})();\n`;
 
+// frames.js — лёгкий модуль для вложенных фреймов (без панели и без решателя):
+// он только находит задание в своём документе и сообщает о нём верхнему,
+// а по команде кликает вариант / вводит текст.
+const framesOut = `${banner}\n/* Помощник Учи.ру — модуль для вложенных фреймов */\n${read('src/frames.js')}\n`;
+
 // content.js расширения = ядро + панель в одном файле (без заголовка userscript)
 const contentOut = `${banner}\n/* Помощник Учи.ру — content script расширения */\n(function () {\n'use strict';\n${coreSrc}\n${api}\n${uiBody}\n})();\n`;
 
@@ -77,17 +82,20 @@ writeFileSync(join(root, 'dist/core.js'), coreOut, 'utf8');
 writeFileSync(join(root, 'dist/panel.js'), panelOut, 'utf8');
 writeFileSync(join(root, 'dist/uchi-bot.user.js'), userscriptOut, 'utf8');
 writeFileSync(join(root, 'extension/content.js'), contentOut, 'utf8');
+writeFileSync(join(root, 'extension/frames.js'), framesOut, 'utf8');
 
 const outputs = [
   ['dist/core.js', coreOut],
   ['dist/panel.js', panelOut],
   ['dist/uchi-bot.user.js', userscriptOut],
   ['extension/content.js', contentOut],
+  ['extension/frames.js', framesOut],
 ];
 // готовый zip расширения кладём в репозиторий: его можно скачать без сервера
 const EXT_FILES = [
   'manifest.json',
   'content.js',
+  'frames.js',
   'background.js',
   'popup.html',
   'popup.js',

@@ -70,6 +70,7 @@ async function apiSolve(body) {
 const EXT_FILES = [
   'manifest.json',
   'content.js',
+  'frames.js',
   'background.js',
   'popup.html',
   'popup.js',
