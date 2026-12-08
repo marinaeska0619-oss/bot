@@ -44,21 +44,18 @@ curl -X POST http://127.0.0.1:4173/api/solve \
 # {"ok":true,"answer":"11","kind":"num_base","confidence":0.9,"optionIndex":0,...}
 ```
 
-**EXE для Windows**: сборка делается в GitHub Actions (вкладка *Actions* →
-*Собрать EXE* → *Run workflow*), потому что упаковщик `iexpress.exe` есть только
-в Windows. Готовый `uchi-bot.exe` появится в артефакте `uchi-bot-windows`.
-Подробно: [exe/README.md](exe/README.md) или страница `/EXE.html` в приложении.
+**EXE для Windows** — одна команда в PowerShell на вашем компьютере:
 
-Собрать самому на Windows:
-
-```cmd
-npm run build
-mkdir payload
-copy exe\app.ps1 payload\app.ps1
-robocopy app payload\app /E & robocopy dist payload\dist /E & robocopy demo payload\demo /E
-copy package.json payload\
-iexpress /N exe\iexpress.sed
+```powershell
+powershell -ExecutionPolicy Bypass -File exe\make-exe.ps1
 ```
+
+Скрипт соберёт `dist/`, подготовит `payload/`, сгенерирует конфиг IExpress и
+упакует всё в `uchi-bot.exe` в корне проекта. Нужен только Node.js; сам
+`iexpress.exe` уже входит в Windows, интернет не требуется. Есть и вариант со
+сборкой в GitHub Actions (`.github/workflows/build-exe.yml`), если Actions в
+репозитории включены. Подробно: [exe/README.md](exe/README.md) или страница
+`/EXE.html` в приложении.
 
 ## Установка юзерскрипта (2 минуты)
 

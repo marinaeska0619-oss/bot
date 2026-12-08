@@ -43,7 +43,16 @@
   <p class="sub">Один файл, двойной клик — приложение открылось в браузере.</p>
 
   <div class="card">
-    <h2><span class="num">1</span> Скачать готовый файл</h2>
+    <h2><span class="num">1</span> Собрать одной командой (без интернета)</h2>
+    <p class="muted">На своём компьютере с Windows откройте PowerShell в папке проекта:</p>
+    <pre>powershell -ExecutionPolicy Bypass -File exe\make-exe.ps1</pre>
+    <p class="muted">Скрипт соберёт <code>dist/</code>, подготовит файлы и упакует
+      <b>uchi-bot.exe</b> в корень проекта через встроенный <code>iexpress.exe</code>.
+      Нужен только Node.js (кнопка LTS на nodejs.org).</p>
+  </div>
+
+  <div class="card">
+    <h2><span class="num alt">2</span> Или скачать готовый файл</h2>
     <p class="muted">Сборка делается автоматически на GitHub Actions (Windows-раннер), потому что
       <code>iexpress.exe</code>, которым упаковывается самораспаковывающийся архив, существует только в Windows.</p>
     <div class="btns">
@@ -61,7 +70,7 @@
   </div>
 
   <div class="card">
-    <h2><span class="num alt">2</span> Собрать самому на Windows</h2>
+    <h2><span class="num alt">3</span> Собрать вручную (шаг за шагом)</h2>
     <p class="muted">Нужны Node.js (с nodejs.org, кнопка LTS) и PowerShell — всё уже есть в Windows 10/11.</p>
     <pre>npm run build
 npm test
@@ -78,7 +87,7 @@ iexpress /N exe\iexpress.sed</pre>
   </div>
 
   <div class="card">
-    <h2><span class="num alt">3</span> Вообще без сборки</h2>
+    <h2><span class="num alt">4</span> Вообще без сборки</h2>
     <p>Двойной клик по <code>exe\uchi-bot.bat</code> — лаунчер найдёт Node.js и откроет приложение.
       Для Linux и macOS — <code>exe/uchi-bot.sh</code>.</p>
   </div>
