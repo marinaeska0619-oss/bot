@@ -60,6 +60,12 @@
   .mini{background:#0e151f;border:1px solid #1c2739;border-radius:12px;padding:13px 15px}
   .mini b{display:block;font-size:13px;color:#cfdaea;margin-bottom:3px}
   .mini span{font-size:12.5px;color:var(--muted)}
+  .install-opt{border:1px solid #1d2b3d;border-radius:13px;padding:15px 17px;margin:14px 0 0;background:#0d141d}
+  .opt-head{display:flex;align-items:center;gap:9px;font-size:14px;margin-bottom:8px;flex-wrap:wrap}
+  .opt-badge{font-size:11px;padding:2px 8px;border-radius:6px;background:#26303f;color:#9fb0c8}
+  .opt-badge.green{background:#15382b;color:#5ee49b}
+  .install-opt ol{margin:8px 0 0;padding-left:20px;font-size:14px;color:#c9d6e6}
+  .install-opt li{margin:5px 0}
   .chip{display:inline-block;background:#16202e;border:1px solid #24334a;border-radius:999px;
     padding:5px 11px;margin:3px 4px 3px 0;font-size:12.5px;color:#b9c7da;cursor:pointer}
   .chip:hover{border-color:#3a5478;color:#fff}
@@ -119,32 +125,57 @@
   <!-- =========================== УСТАНОВКА ========================== -->
   <section class="panel" id="p-install">
     <div class="card">
-      <h2 style="font-size:17px;margin:0 0 6px">Как включить помощника на самом учи.ру</h2>
-      <p class="sub" style="margin-bottom:14px">Приложение — это «мозг» и песочница. Чтобы бот работал на сайте, нужен юзерскрипт.</p>
+      <h2 style="font-size:17px;margin:0 0 4px">Два способа поставить помощника в браузер</h2>
+      <p class="sub" style="margin-bottom:14px">Приложение — это песочница. Чтобы бот работал на самом учи.ру, он должен жить в браузере.</p>
 
-      <ol>
-        <li>Установите расширение <b>Tampermonkey</b> (Chrome, Edge, Firefox, Safari).</li>
-        <li>
-          Откройте файл скрипта:
-          <a href="/dist/uchi-bot.user.js" target="_blank">dist/uchi-bot.user.js</a>
-          — Tampermonkey предложит установить.
-        </li>
-        <li>Скачайте файл на компьютер (кнопка ниже) — пригодится, если браузер не перехватит установку.</li>
-        <li>Зайдите на <a href="https://uchi.ru" target="_blank" rel="noopener">uchi.ru</a>, откройте урок — панель появится справа снизу.</li>
-      </ol>
+      <div class="install-opt">
+        <div class="opt-head">
+          <span class="opt-badge green">рекомендую</span>
+          <b>Расширение (плагин) — ставится один раз, кнопка в панели браузера</b>
+        </div>
+        <ol>
+          <li>Нажмите <b>«Скачать расширение»</b> — получите папку <code>extension/</code> (или скачайте одним zip).</li>
+          <li>Откройте <code>chrome://extensions</code> (Chrome) или <code>edge://extensions</code> (Edge).</li>
+          <li>Включите <b>«Режим разработчика»</b> (переключатель справа сверху).</li>
+          <li>Нажмите <b>«Загрузить распакованное расширение»</b> и выберите папку <code>extension</code>.</li>
+          <li>Иконка <b>✓ Помощник Учи.ру</b> появится справа в панели браузера. Откройте урок на uchi.ru и нажмите иконку.</li>
+        </ol>
+        <div class="row">
+          <a class="ghost" style="text-decoration:none;text-align:center" href="/download/extension.zip" download>
+            Скачать расширение (zip)
+          </a>
+          <a class="ghost" style="text-decoration:none;text-align:center" href="/download/extension.zip" target="_blank">
+            Открыть папку extension
+          </a>
+        </div>
+      </div>
 
-      <div class="row">
-        <a class="ghost" style="text-decoration:none;text-align:center" href="/dist/uchi-bot.user.js" download>
-          Скачать uchi-bot.user.js
-        </a>
-        <button class="ghost" id="copy-url">Скопировать путь к файлу</button>
+      <div class="install-opt">
+        <div class="opt-head">
+          <span class="opt-badge">по желанию</span>
+          <b>Юзерскрипт (Tampermonkey) — если не хотите ставить расширение</b>
+        </div>
+        <ol>
+          <li>Поставьте <b>Tampermonkey</b> из магазина расширений.</li>
+          <li>Откройте файл ниже — Tampermonkey предложит установить.</li>
+        </ol>
+        <div class="row">
+          <a class="ghost" style="text-decoration:none;text-align:center" href="/dist/uchi-bot.user.js" download>
+            Скачать uchi-bot.user.js
+          </a>
+        </div>
       </div>
 
       <div class="grid2">
-        <div class="mini"><b>Alt+U</b><span>старт / пауза прямо на странице урока</span></div>
-        <div class="mini"><b>Только подсказки</b><span>по умолчанию включено: бот не кликает без вашего согласия</span></div>
-        <div class="mini"><b>Запомнить ответ</b><span>своё правило для задания, которое бот не понял</span></div>
+        <div class="mini"><b>Alt+U</b><span>включить / выключить прямо на странице урока</span></div>
+        <div class="mini"><b>Только подсказки</b><span>по умолчанию: бот не кликает без вашего согласия</span></div>
+        <div class="mini"><b>Значок на иконке</b><span>«on» — помощник активен на этой вкладке</span></div>
       </div>
+
+      <p class="hint" style="margin-top:16px">
+        Расширение не требует Node.js и EXE: это обычная папка, которую браузер загружает сам.
+        Обновить — нажать «Обновить» на карточке расширения в <code>chrome://extensions</code>.
+      </p>
     </div>
   </section>
 

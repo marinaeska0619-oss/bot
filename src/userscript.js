@@ -43,6 +43,10 @@
     stats: { solved: 0, skipped: 0, errors: 0 },
   };
 
+  // Настройки сохраняются в localStorage, а внутри расширения — ещё и в
+  // chrome.storage.local, чтобы окно расширения и страница видели одно и то же.
+  const EXT = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local ? chrome.storage.local : null;
+
   function loadCfg() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
@@ -63,7 +67,56 @@
       } catch (e) {
         console.warn('[uchi-bot] не удалось сохранить настройки', e);
       }
+      if (EXT) {
+        try {
+          EXT.set({ [STORE_KEY]: rest });
+        } catch {
+          /* расширение недоступно — остаёмся на localStorage */
+        }
+      }
+      notifyBadge();
     }, 250);
+  }
+
+  /** Сообщить расширению, включён ли помощник (для значка на иконке) */
+  function notifyBadge() {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'uchi-bot:state', enabled: !!cfg.enabled });
+    } catch {
+      /* обычная страница без расширения */
+    }
+  }
+
+  /** Подтянуть настройки из chrome.storage (их меняет окно расширения) */
+  function pullExtCfg() {
+    if (!EXT) return;
+    try {
+      EXT.get(STORE_KEY, (data) => {
+        const raw = data && data[STORE_KEY];
+        if (!raw) return;
+        const { log, custom, stats, ...rest } = raw;
+        Object.assign(cfg, rest);
+        syncPanel();
+        notifyBadge();
+      });
+    } catch {
+      /* нет доступа */
+    }
+  }
+
+  if (EXT && EXT.onChanged) {
+    try {
+      EXT.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes[STORE_KEY]) return;
+        const raw = changes[STORE_KEY].newValue || {};
+        const { log, custom, stats, ...rest } = raw;
+        Object.assign(cfg, rest);
+        syncPanel();
+      });
+    } catch {
+      /* ignore */
+    }
   }
 
   const logBox = [];
@@ -769,7 +822,86 @@
   // отладочный доступ (в консоли браузера): __uchiBot.state / .feedback() / .cfg
   window.__uchiBot = { state, cfg, feedback, collectOptions, collectTaskText, solveWithOptions, solve: (t) => Solver.solve(t || collectTaskText()) };
 
+  /**
+   * Мост для окна расширения (popup): peek / solve / answer / config / toggle.
+   * Доступен только если страница открыта как content script расширения.
+   */
+  function peekResult() {
+    const text = collectTaskText();
+    const options = collectOptions();
+    const optionTexts = options.map(textOf);
+    const solved = customAnswer(text) || solveWithOptions(text, optionTexts);
+    if (!solved) return { task: text, answer: '', confidence: 0, note: 'не распознал задание' };
+    return {
+      task: text,
+      answer: solved.answer,
+      confidence: solved.confidence,
+      kind: solved.kind,
+      note: '',
+      optionIndex: Solver.pickOption(solved, optionTexts),
+    };
+  }
+
+  function applyExternalCfg(partial) {
+    if (!partial || typeof partial !== 'object') return;
+    const { log, custom, stats, ...rest } = partial;
+    Object.assign(cfg, rest);
+    saveCfg();
+    syncPanel();
+    restartLoop();
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      switch (msg && msg.type) {
+        case 'uchi-bot:peek':
+          sendResponse(peekResult());
+          return true;
+        case 'uchi-bot:solve': {
+          const res = peekResult();
+          if (res.answer) setHint(res, res.task, 'Ручной запуск');
+          sendResponse(res);
+          return true;
+        }
+        case 'uchi-bot:answer': {
+          const text = collectTaskText();
+          const options = collectOptions();
+          const optionTexts = options.map(textOf);
+          const solved = customAnswer(text) || solveWithOptions(text, optionTexts);
+          if (!solved) {
+            sendResponse({ task: text, answer: '', note: 'нечего отвечать' });
+            return true;
+          }
+          const idx = options.length ? Solver.pickOption(solved, optionTexts) : -1;
+          const inputs = collectInputs();
+          if (options.length && idx === -1) {
+            sendResponse({ task: text, answer: solved.answer, confidence: solved.confidence, note: 'ответа нет среди вариантов' });
+            return true;
+          }
+          act(solved, options, idx, inputs, keyOf(text));
+          sendResponse({ task: text, answer: solved.answer, confidence: solved.confidence, kind: solved.kind, note: 'отправлено' });
+          return true;
+        }
+        case 'uchi-bot:config':
+          applyExternalCfg(msg.cfg);
+          sendResponse({ ok: true });
+          return true;
+        case 'uchi-bot:toggle':
+          cfg.enabled = !cfg.enabled;
+          saveCfg();
+          syncPanel();
+          log(cfg.enabled ? 'Помощник включён (Alt+U)' : 'Помощник выключен (Alt+U)');
+          sendResponse({ ok: true, enabled: cfg.enabled });
+          return true;
+        default:
+          return false;
+      }
+    });
+  }
+
   syncPanel();
   restartLoop();
+  pullExtCfg();
+  notifyBadge();
   log('Панель загружена. Alt+U — старт/пауза. По умолчанию включены только подсказки.');
 })();

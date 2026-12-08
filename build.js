@@ -67,11 +67,22 @@ const meta = [
 
 const userscriptOut = `${meta}\n${banner}\n(function () {\n'use strict';\n${coreSrc}\n${api}\n${uiBody}\n})();\n`;
 
+// content.js расширения = ядро + панель в одном файле (без заголовка userscript)
+const contentOut = `${banner}\n/* Помощник Учи.ру — content script расширения */\n(function () {\n'use strict';\n${coreSrc}\n${api}\n${uiBody}\n})();\n`;
+
 mkdirSync(join(root, 'dist'), { recursive: true });
+mkdirSync(join(root, 'extension'), { recursive: true });
 writeFileSync(join(root, 'dist/core.js'), coreOut, 'utf8');
 writeFileSync(join(root, 'dist/panel.js'), panelOut, 'utf8');
 writeFileSync(join(root, 'dist/uchi-bot.user.js'), userscriptOut, 'utf8');
+writeFileSync(join(root, 'extension/content.js'), contentOut, 'utf8');
 
-for (const [f, s] of [['dist/core.js', coreOut], ['dist/panel.js', panelOut], ['dist/uchi-bot.user.js', userscriptOut]]) {
+const outputs = [
+  ['dist/core.js', coreOut],
+  ['dist/panel.js', panelOut],
+  ['dist/uchi-bot.user.js', userscriptOut],
+  ['extension/content.js', contentOut],
+];
+for (const [f, s] of outputs) {
   console.log(`✔ ${f.padEnd(24)} ${(s.length / 1024).toFixed(1)} КБ`);
 }
