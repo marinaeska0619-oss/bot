@@ -188,3 +188,25 @@ test('frames.js умеет MathQuill и виртуальную клавиату�
     assert.ok(src.includes(needle), `в frames.js есть ${needle}`);
   }
 });
+
+test('заголовок + отдельная формула склеиваются, и задание решается', () => {
+  const w = mount(`
+    <div class="player">
+      <div class="head">Вынеси минус за скобки</div>
+      <div class="formula"><span class="mq-root-block">x−y=−(​)</span></div>
+    </div>`);
+  const task = bot(w).collectTaskText();
+  assert.match(task, /Вынеси минус за скобки/);
+  assert.match(task, /x−y/, 'формула должна попасть в задание');
+  const solved = bot(w).solve();
+  assert.ok(solved, 'задание должно решиться');
+  assert.equal(solved.rule, 'algebra_factor');
+  w.close();
+});
+
+test('фреймовый модуль сообщает про MathQuill и клавиатуру', () => {
+  const src = readFileSync(join(root, 'extension', 'frames.js'), 'utf8');
+  for (const needle of ['hasMathField', 'keyboardContainers', 'formulaText', 'mq-root-block']) {
+    assert.ok(src.includes(needle), `в frames.js есть ${needle}`);
+  }
+});

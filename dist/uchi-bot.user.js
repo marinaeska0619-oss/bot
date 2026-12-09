@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Учи.ру — адаптивный решатель карточек
 // @namespace    https://arena.ai/uchi-bot
-// @version      2.3.0
+// @version      2.3.1
 // @description  Читает карточки на Учи.ру, решает (математика, дроби, уравнения, проценты, задачи) и отмечает ответ. Есть безопасный режим, подсказки и статистика.
 // @author       you
 // @homepageURL  https://github.com/marinaeska0619-oss/bot
@@ -2711,6 +2711,22 @@ window.__SOLVER__ = {
       .trim();
   }
 
+  /** Разметка формул в тексте — признак, что условие с формулой уже есть */
+  const FORMULA_RE = /\$|class\{|\\frac|\\cdot|\\text|=|[+\-−]\s*[a-zа-я(]/i;
+
+  /** Текст формулы из DOM (MathQuill/KaTeX), в том числе внутри iframe */
+  function formulaText() {
+    const parts = [];
+    for (const el of qsa(
+      'annotation,.mq-root-block,.mq-editable-field,[class*="mathquill" i],[class*="katex" i],[class*="mq-" i],[class*="formula" i]',
+      { needsSize: false },
+    )) {
+      const t = textOf(el);
+      if (t && /[=+\-−]/.test(t) && t.length < 120) parts.push(t);
+    }
+    return parts.length ? parts.sort((a, b) => b.length - a.length)[0] : '';
+  }
+
   /* ---------- сборка карточки из нескольких корней ---------- */
 
   /**
@@ -2761,6 +2777,18 @@ window.__SOLVER__ = {
   }
 
   /**
+   * Заголовок без формулы («Вынеси минус за скобки») решается только вместе
+   * с формулой («x − y = −( )»), которая нарисована отдельным блоком.
+   */
+  function withFormula(text) {
+    if (!text) return text;
+    if (FORMULA_RE.test(text)) return text;
+    const f = formulaText();
+    if (!f || text.includes(f)) return text;
+    return `${text}. ${f}`;
+  }
+
+  /**
    * Текст задания.
    *
    * Порядок:
@@ -2780,7 +2808,7 @@ window.__SOLVER__ = {
       const core = stripNumerals(textWithout(card, optionEls), optionTexts);
       if (looksLikeTask(core) && core.length <= 600) {
         state.lastScopeTop = card.getBoundingClientRect().top > 0 ? card.getBoundingClientRect().top : 0;
-        return core;
+        return withFormula(core);
       }
     }
 
@@ -2825,7 +2853,7 @@ window.__SOLVER__ = {
     }
 
     scored.sort((a, b) => b.score - a.score);
-    if (scored.length) return scored[0].core;
+    if (scored.length) return withFormula(scored[0].core);
 
     // универсальный проход: классы учи.ру могут быть случайными
     // (styled-components), поэтому ищем ЛЮБОЙ блок со своим текстом
@@ -2853,7 +2881,7 @@ window.__SOLVER__ = {
       }
     }
     generic.sort((a, b) => b.score - a.score);
-    if (generic.length) return generic[0].core;
+    if (generic.length) return withFormula(generic[0].core);
 
     // последняя попытка: весь текст документа, где есть варианты/поля
     const hosts = [optionEls[0], inputEls[0]].filter(Boolean);
@@ -3170,6 +3198,12 @@ window.__SOLVER__ = {
         return;
       }
       optionText = frame.options[idx];
+    }
+
+    if (!frame.options.length && !frame.hasMathField) {
+      // нечего нажимать в этом фрейме — но не блокируем, возможно,
+      // поле появится после фокуса; frames.js попробует сам
+      log('Во фрейме нет ни вариантов, ни поля — пробую ввод в формулу', 'warn');
     }
 
     setHint(solved, frame.taskText, cfg.dryRun ? 'Подсказка (клики выключены)' : 'Отвечаю во фрейме…');
@@ -3556,7 +3590,8 @@ window.__SOLVER__ = {
       lines.push(`фреймов с текстом задания: ${framesSeen.length}`);
       for (const f of framesSeen) {
       lines.push(` · ${f.taskText.slice(0, 80)}`);
-      lines.push(`   вариантов во фрейме: ${f.options.length}`);
+      lines.push(`   вариантов во фрейме: ${f.options.length}, поле ввода: ${f.hasMathField ? 'да' : 'нет'}`);
+      if (f.keys && f.keys.length) lines.push(`   клавиши: ${f.keys.join(' ')}`);
     }
       if (roots.length > 1 && !framesSeen.length) {
         lines.push(' ! задание во фрейме, но frames.js не прислал текст — проверьте, что расширение обновлено (⟳)');

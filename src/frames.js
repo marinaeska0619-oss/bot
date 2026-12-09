@@ -153,6 +153,9 @@
    */
   const MATHQUILl_SEL = [
     '.mq-textarea textarea',
+    'textarea[class*="mq" i]',
+    'input[class*="mq" i]',
+    '[class*="editable" i][class*="field" i]',
     '.mq-textarea',
     'textarea.mq',
     '[class*="mathquill" i] textarea',
@@ -173,7 +176,10 @@
 
   /** Виртуальная клавиатура учи.ру: кнопки с символами */
   function keyboardButtons() {
-    const keys = qsa('button,[role="button"],span[class*="key" i],[class*="keyboard" i] *');
+    const keys = [
+      ...qsa('button,[role="button"]'),
+      ...qsa('[class*="key" i],[class*="keyboard" i] *,[class*="kb" i] *', { needsSize: false }),
+    ];
     return keys.filter((el) => {
       const t = textOf(el);
       return t && t.length <= 4 && !/^(OK|ок|далее|дальше)$/i.test(t);
@@ -205,6 +211,21 @@
     const mq = findMathField();
     return mq ? [mq] : [];
   };
+
+  /** Контейнеры виртуальной клавиатуры (много односимвольных кнопок) */
+  function keyboardContainers() {
+    const out = [];
+    for (const el of qsa('div,section,span,ul', { needsSize: false })) {
+      const kids = [...el.children];
+      if (kids.length < 8) continue;
+      const single = kids.filter((k) => {
+        const t = textOf(k).replace(/\s+/g, '');
+        return t.length === 1 || /^(OK|ок|⌫|←)$/i.test(t);
+      });
+      if (single.length >= 8) out.push(el);
+    }
+    return out;
+  }
 
   function textWithout(el, exclude) {
     if (!el) return '';
@@ -264,11 +285,37 @@
     return true;
   }
 
+  /** Разметка формул в тексте ($class{...}$, \frac, class{...}) */
+  const FORMULA_RE = /\$|class\{|\\frac|\\cdot|\\text|\\placeholder/;
+
+  /**
+   * Текст формулы из DOM: учи.ру рисует MathQuill-выражение как обычный
+   * текст («x − y = − ( )») или через KaTeX/MathJax с скрытым аннотированным
+   * вариантом. Берём самый информативный источник.
+   */
+  function formulaText() {
+    const parts = [];
+    // KaTeX/MathJax: аннотация содержит TeX-исходник
+    for (const el of qsa('annotation,[class*="katex" i],[class*="mathquill" i],[class*="mq-" i]', { needsSize: false })) {
+      const t = textOf(el);
+      if (t && /[=+\-−x-z]/.test(t) && t.length < 120) parts.push(t);
+    }
+    // сам корень редактора
+    for (const el of qsa('.mq-root-block,.mq-editable-field,[class*="formula" i]', { needsSize: false })) {
+      const t = textOf(el);
+      if (t && /[=+\-−]/.test(t) && t.length < 120) parts.push(t);
+    }
+    if (!parts.length) return '';
+    // самый длинный осмысленный кусок
+    return parts.sort((a, b) => b.length - a.length)[0];
+  }
+
   /** Условие: общий предок вариантов/поля, из которого убраны сами варианты */
   function collectTaskText() {
     const options = collectOptionNodes();
     const inputs = collectInputs();
     const optionTexts = options.map(textOf).filter((t) => t && t.length <= 80);
+    const keys = keyboardContainers();
     const anchors = [...options, ...inputs];
 
     if (anchors.length) {
@@ -277,7 +324,7 @@
       while (node && guard++ < 14) {
         const inside = anchors.filter((el) => node.contains(el));
         if (inside.length >= 2) {
-          const core = stripNumerals(textWithout(node, options), optionTexts);
+          const core = stripNumerals(textWithout(node, [...options, ...keys]), optionTexts);
           if (looksLikeTask(core) && core.length <= 600) return core;
         }
         if (node === document.body) break;
@@ -288,7 +335,7 @@
         let cur = inputs[0].parentElement;
         let depth = 0;
         while (cur && depth++ < 6) {
-          const t = textWithout(cur, options);
+          const t = textWithout(cur, [...options, ...keys]);
           if (looksLikeTask(t) && t.length <= 600) return t;
           cur = cur.parentElement;
         }
@@ -299,15 +346,30 @@
     const raw = qsa(sel('task'));
     const scored = [];
     for (const el of raw) {
+      if (keys.some((k) => k.contains(el))) continue;
       if (el.querySelector('input,textarea,[contenteditable="true"]')) continue;
-      const core = stripNumerals(textWithout(el, options), optionTexts);
+      const core = stripNumerals(textWithout(el, [...options, ...keys]), optionTexts);
       if (!looksLikeTask(core) || core.length > 500) continue;
       const digits = (core.match(/\d/g) || []).length;
       const q = /[?？]|выбери|вычисли|найди|сколько|чему|реши|сравни|поставь|переведи|напиши|вставь|определи|запиши/i.test(core) ? 6 : 0;
       scored.push({ core, score: digits * 2.5 + q - core.length / 60 });
     }
     scored.sort((a, b) => b.score - a.score);
-    return scored.length ? scored[0].core : '';
+    let best = scored.length ? scored[0].core : '';
+
+    // Заголовок без формулы («Вынеси минус за скобки» + отдельно «x − y = −( )»)
+    // решается только вместе — склеиваем.
+    if (best && !FORMULA_RE.test(best) && !/[=+\-−]\s*[a-zа-я(]/i.test(best)) {
+      const f = formulaText();
+      if (f && !best.includes(f)) best = `${best}. ${f}`;
+    }
+    if (!best) {
+      // формулы в тексте нет, но в задании есть разметка $…$ — берём её из тела
+      const raw2 = stripNumerals(textWithout(document.body, [...options, ...keys]), optionTexts);
+      const m = /(\$[^$]*\$[^$]{0,80})/.exec(raw2);
+      if (m) best = m[1].trim();
+    }
+    return best;
   }
 
   const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
@@ -324,11 +386,26 @@
     }
     if (!taskText) return null;
     const options = collectOptionNodes();
+    // формула может быть нарисована в DOM отдельно от заголовка
+    const f = formulaText();
+    if (f && !taskText.includes(f)) taskText = `${taskText}. ${f}`;
+    const inputs = collectInputs();
     return {
       type: `${BOT}:frame-peek`,
       frameId: FRAME_ID,
       taskText,
       options: options.map((el) => textOf(el)).slice(0, 10),
+      domHint: (() => {
+        const tags = [...document.querySelectorAll('*')]
+          .filter((el) => el.children.length === 0 && textOf(el))
+          .slice(0, 60)
+          .map((el) => `${el.tagName.toLowerCase()}.${String(el.className || '').split(' ')[0]}`);
+        return tags.join(',');
+      })(),
+      hasMathField: Boolean(
+        document.querySelector('.mq-root-block,.mq-textarea textarea,.MathQuill,[contenteditable="true"]'),
+      ) || inputs.length > 0,
+      keys: keyboardButtons().map((el) => textOf(el)).slice(0, 40),
     };
   }
 
