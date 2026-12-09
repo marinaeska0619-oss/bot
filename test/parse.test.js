@@ -210,3 +210,72 @@ test('фреймовый модуль сообщает про MathQuill и кл�
     assert.ok(src.includes(needle), `в frames.js есть ${needle}`);
   }
 });
+
+test('фрейм: клик по формуле открывает клавиатуру и набирает ответ', async () => {
+  const src = readFileSync(join(root, 'extension', 'frames.js'), 'utf8');
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div class="player">
+        <div class="head">Вынеси минус за скобки</div>
+        <div class="formula" id="f"><span class="mq-root-block">x−y=−(​)</span>
+          <span class="mq-textarea"><textarea></textarea></span></div>
+        <div id="kb"></div>
+      </div></body></html>`,
+    { url: 'https://uchi.ru/teens/tasking/player/start?work_task_id=1', runScripts: 'outside-only', pretendToBeVisual: true },
+  );
+  const w = dom.window;
+  const timers = [];
+  w.setInterval = (fn) => {
+    timers.push(fn);
+    return timers.length;
+  };
+  w.clearInterval = () => {};
+  w.setTimeout = (fn) => { try { fn(); } catch { /* ignore */ } return 0; };
+  w.Element.prototype.getBoundingClientRect = function () {
+    if ((this.style || {}).display === 'none') return { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+    return { width: 100, height: 24, top: 10, left: 0, right: 100, bottom: 34, x: 0, y: 10 };
+  };
+
+  // клавиатура учи.ру появляется только после клика по формуле
+  let typed = '';
+  const SYMS = ['+', '−', '·', 'a', 'b', 'x', 'y', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'OK'];
+  w.document.getElementById('f').addEventListener('click', () => {
+    const kb = w.document.getElementById('kb');
+    if (kb.children.length) return;
+    for (const s of SYMS) {
+      const b = w.document.createElement('button');
+      b.textContent = s;
+      b.addEventListener('click', () => (typed += s));
+      kb.appendChild(b);
+    }
+  });
+
+  const posted = [];
+  w.parent = { postMessage: (m) => posted.push(m) };
+  w.eval(src);
+
+  w.dispatchEvent(new w.MessageEvent('message', { data: { type: 'uchi-bot:frame-config', cfg: { enabled: true } } }));
+  timers[0]();
+  const peek = posted.find((m) => m.type === 'uchi-bot:frame-peek');
+  assert.ok(peek, 'фрейм прислал задание');
+  assert.match(peek.taskText, /Вынеси минус за скобки/);
+  assert.match(peek.taskText, /x−y/, 'формула попала в задание');
+  assert.equal(peek.hasMathField, true, 'поле формулы найдено');
+
+  // ответ обрабатывается асинхронно (ждём клавиатуру) — прокручиваем таймеры
+  // в отдельной задаче, чтобы промисы успели разрешиться
+  const before = timers.length;
+  w.dispatchEvent(new w.MessageEvent('message', {
+    data: { type: 'uchi-bot:frame-answer', answer: '-x + y', taskText: peek.taskText },
+  }));
+  for (let round = 0; round < 400; round++) {
+    for (const fn of timers.slice(before)) { try { fn(); } catch { /* ignore */ } }
+    await new Promise((r) => setTimeout(r, 1));
+    if (typed.includes('OK')) break;
+  }
+
+  assert.match(typed, /x\+yOK$/, 'символы набраны и нажат OK');
+  const done = posted.find((m) => m.type === 'uchi-bot:frame-answer-done');
+  assert.ok(done && done.ok, 'фрейм отчитался об успешном вводе');
+  process.exit(0);
+});

@@ -394,6 +394,13 @@
       type: `${BOT}:frame-peek`,
       frameId: FRAME_ID,
       taskText,
+      href: (() => {
+        try {
+          return String(location.href).slice(0, 160);
+        } catch {
+          return '';
+        }
+      })(),
       options: options.map((el) => textOf(el)).slice(0, 10),
       domHint: (() => {
         const tags = [...document.querySelectorAll('*')]
@@ -402,10 +409,12 @@
           .map((el) => `${el.tagName.toLowerCase()}.${String(el.className || '').split(' ')[0]}`);
         return tags.join(',');
       })(),
-      hasMathField: Boolean(
-        document.querySelector('.mq-root-block,.mq-textarea textarea,.MathQuill,[contenteditable="true"]'),
-      ) || inputs.length > 0,
+      hasMathField:
+        formulaFields().length > 0 ||
+        inputs.length > 0 ||
+        Boolean(document.querySelector('.mq-root-block,.mq-textarea textarea,.MathQuill,[contenteditable="true"],[class*="formula" i],[class*="katex" i]')),
       keys: keyboardButtons().map((el) => textOf(el)).slice(0, 40),
+      keyboardOpen: keyboardButtons().length > 0,
     };
   }
 
@@ -439,45 +448,135 @@
   }
 
   /** Записать ответ в поле (обычное или MathQuill) и подтвердить «OK» */
-  function writeAnswer(answer) {
-    const mq = qsa(MATHQUILl_SEL, { needsSize: false });
-    const area = mq.find((el) => el.tagName === 'TEXTAREA' || el.tagName === 'INPUT');
-    const root = mq.find((el) => String(el.className || '').includes('mq-root-block'));
-
-    // 1) MathQuill: пробуем API, если он есть
-    for (const el of [area, root, ...mq]) {
-      try {
-        const api = el && (el.__mathquill || el.mathquill);
-        if (api && typeof api.latex === 'function') {
-          api.latex(String(answer));
-          return true;
+  /** Поле формулы: сам редактор (MathQuill/KaTeX/картинка формулы) */
+  function formulaFields() {
+    const out = [];
+    const add = (el) => {
+      if (el && !out.includes(el)) out.push(el);
+    };
+    for (const el of qsa(
+      '.mq-root-block,.mq-editable-field,.mq-textarea textarea,textarea[class*="mq" i],' +
+        '[class*="mathquill" i],[class*="katex" i],[class*="math" i],[class*="formula" i],' +
+        '[class*="latex" i],[contenteditable="true"]',
+      { needsSize: false },
+    )) {
+      add(el);
+    }
+    // «поле рядом с клавиатурой»: если клавиатура уже на экране, поле — над ней
+    if (!out.length) {
+      const kb = keyboardContainers()[0];
+      if (kb) {
+        let box = kb.parentElement;
+        let guard = 0;
+        while (box && guard++ < 4) {
+          const siblings = [...box.children].filter(
+            (el) => !el.contains(kb) && isAttachedVisible(el) && el.getBoundingClientRect().height > 0,
+          );
+          for (const el of siblings.reverse()) add(el);
+          if (out.length) break;
+          box = box.parentElement;
         }
+      }
+    }
+    return out;
+  }
+
+  /** Дождаться условия (клавиатура появляется не сразу) */
+  function waitFor(fn, tries = 12, step = 120) {
+    return new Promise((resolve) => {
+      let i = 0;
+      const t = setInterval(() => {
+        let v = null;
+        try {
+          v = fn();
+        } catch {
+          v = null;
+        }
+        if (v || ++i >= tries) {
+          clearInterval(t);
+          resolve(v);
+        }
+      }, step);
+    });
+  }
+
+  /**
+   * Ввод ответа. Порядок намеренно «человеческий»:
+   *  1) клик по формуле — именно это открывает клавиатуру учи.ру;
+   *  2) дождаться клавиатуры / скрытой textarea MathQuill;
+   *  3) API MathQuill, если он доступен;
+   *  4) клавиши виртуальной клавиатуры (главный путь);
+   *  5) обычная textarea/input, затем contenteditable.
+   *
+   * Возвращает Promise<boolean>.
+   */
+  async function writeAnswer(answer) {
+    const value = String(answer || '');
+    if (!value) return false;
+
+    // 1) фокус в поле формулы
+    const fields = formulaFields();
+    const field = fields[0] || null;
+    if (field) {
+      try {
+        clickHuman(field);
+        field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
       } catch {
         /* ignore */
       }
     }
 
-    // 2) скрытая textarea MathQuill: значение + input
+    // 2) ждём клавиатуру либо textarea редактора
+    const ready = await waitFor(
+      () => (keyboardButtons().length ? 'keys' : qsa(MATHQUILl_SEL, { needsSize: false }).length ? 'mq' : null),
+    );
+    const area = qsa(MATHQUILl_SEL, { needsSize: false }).find(
+      (el) => el.tagName === 'TEXTAREA' || el.tagName === 'INPUT',
+    );
+
+    // 3) API MathQuill
     if (area) {
+      try {
+        const api = area.__mathquill || (area.closest('.mq-editable-field') || {}).__mathquill;
+        if (api && typeof api.latex === 'function') {
+          api.latex(value);
+          return true;
+        }
+      } catch {
+        /* ignore */
+      }
+      // прямое значение в textarea — работает в части сборок MathQuill
       area.focus();
-      setInputValue(area, String(answer));
-      if (textOf(root || document.body).includes(String(answer))) return true;
+      setInputValue(area, value);
     }
 
-    // 3) виртуальная клавиатура: кликаем по символам
-    const field = root || area;
-    if (field) clickHuman(field);
-    const typed = typeOnVirtualKeyboard(String(answer));
-    if (typed) return true;
+    if (ready === 'mq' && area && textOf(document.body).includes(value)) return true;
 
-    // 4) contenteditable
+    // 4) виртуальная клавиатура: чистим и набираем
+    if (ready === 'keys' || keyboardButtons().length) {
+      const clear = qsa('button,[role="button"],[class*="key" i]').find((el) =>
+        /^(⌫|←|←|clear|очистить|c)$/i.test(textOf(el)),
+      );
+      if (clear) clickHuman(clear);
+      const typed = typeOnVirtualKeyboard(value);
+      if (typed) return true;
+    }
+
+    // 5) обычные поля и contenteditable
+    const plain = qsa(sel('input')).filter((el) => !el.readOnly && !el.disabled);
+    if (plain.length) {
+      setInputValue(plain[0], value);
+      return true;
+    }
     const editable = qsa('[contenteditable="true"]')[0];
     if (editable) {
       editable.focus();
-      editable.textContent = String(answer);
+      editable.textContent = value;
       editable.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     }
+
+    if (area) return true;
     return false;
   }
 
@@ -493,15 +592,29 @@
     return false;
   }
 
-  function performAnswer({ answer, optionText, taskText }) {
+  async function performAnswer({ answer, optionText, taskText }) {
     if (!cfg.enabled || cfg.dryRun) return;
     const options = collectOptionNodes();
-    const inputs = collectInputs();
     const key = keyOf(taskText || collectTaskText());
+
+    const report = (ok, extra = {}) => {
+      try {
+        window.parent.postMessage(
+          { type: `${BOT}:frame-answer-done`, answer: String(answer), ok, ...extra },
+          '*',
+        );
+      } catch {
+        /* ignore */
+      }
+    };
 
     if (options.length) {
       const target = optionText
-        ? options.find((el) => textOf(el) === optionText || textOf(el).replace(/\s/g, '') === String(optionText).replace(/\s/g, ''))
+        ? options.find(
+            (el) =>
+              textOf(el) === optionText ||
+              textOf(el).replace(/\s/g, '') === String(optionText).replace(/\s/g, ''),
+          )
         : options.find((el) => textOf(el) === String(answer));
       if (!target) return;
       state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
@@ -513,24 +626,16 @@
       return;
     }
 
-    if (inputs.length || qsa(MATHQUILl_SEL, { needsSize: false }).length) {
-      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
-      const ok = writeAnswer(answer);
-      setTimeout(() => {
-        if (!pressOk()) {
-          const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
-          if (btn) clickHuman(btn);
-        }
-        try {
-          window.parent.postMessage(
-            { type: `${BOT}:frame-answer-done`, answer: String(answer), ok },
-            '*',
-          );
-        } catch {
-          /* ignore */
-        }
-      }, 350);
+    // Формула/поле: ввод «как человек», затем OK или кнопка проверки
+    state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+    const ok = await writeAnswer(answer);
+    await new Promise((r) => setTimeout(r, 250));
+    const pressed = pressOk();
+    if (!pressed) {
+      const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
+      if (btn) clickHuman(btn);
     }
+    report(ok, { keyboard: keyboardButtons().length > 0, okPressed: pressed });
   }
 
   /* ---------------- связь с верхним документом ---------------- */

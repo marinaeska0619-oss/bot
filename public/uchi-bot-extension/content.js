@@ -3000,6 +3000,8 @@ window.__SOLVER__ = {
     blockedKey: '',
     blockedUntil: 0,
     diagnostics: '',
+    frameAnswered: false,
+    frameAnsweredAt: 0,
     lastScopeTop: 0,
     pendingAt: 0,
   };
@@ -3154,7 +3156,7 @@ window.__SOLVER__ = {
   }
 
   /** Решение задачи, найденной во фрейме: считаем здесь, отвечаем там */
-  function solveInFrame(frame) {
+  function solveInFrame(frame, { force = false } = {}) {
     const key = keyOf(frame.taskText);
     if (state.solvedKeys.has(key)) return;
     if (state.blockedKey === key && Date.now() < state.blockedUntil) return;
@@ -3198,7 +3200,7 @@ window.__SOLVER__ = {
     state.lastResult = solved;
     if (cfg.dryRun || state.hintOnly) return;
 
-    if (state.pendingKey === key && Date.now() - state.pendingAt < 4000) return;
+    if (!force && state.pendingKey === key && Date.now() - state.pendingAt < 4000) return;
     if (rateLimited()) {
       log('Лимит ответов в минуту — пауза', 'warn');
       return;
@@ -3215,6 +3217,13 @@ window.__SOLVER__ = {
       optionText,
       taskText: frame.taskText,
     });
+
+    // фрейм мог не ответить (нет нашего скрипта в нём) — открываем клавиатуру сами
+    if (!frame.keyboardOpen) {
+      setTimeout(() => {
+        if (!state.frameAnswered) pokeFrame();
+      }, 1500);
+    }
 
     // фрейм мог не ответить — считаем, что задание закрыто после проверки
     setTimeout(() => {
@@ -3416,6 +3425,9 @@ window.__SOLVER__ = {
           <button class="ubi-btn" id="ubi-diag">Диагностика страницы</button>
           <button class="ubi-btn" id="ubi-diagcopy">Скопировать диагностику</button>
         </div>
+        <div class="ubi-btns">
+          <button class="ubi-btn" id="ubi-poke">Открыть клавиатуру (клик по фрейму)</button>
+        </div>
         <pre class="ubi-diag" id="ubi-diagout"></pre>
       </div>
 
@@ -3434,7 +3446,7 @@ window.__SOLVER__ = {
     en: $('ubi-en'), dry: $('ubi-dry'), conf: $('ubi-conf'), int: $('ubi-int'), next: $('ubi-next'),
     task: $('ubi-task'), ans: $('ubi-ans'), meta: $('ubi-meta'),
     solve: $('ubi-solve'), answer: $('ubi-answer'), copy: $('ubi-copy'), rule: $('ubi-rule'),
-    diag: $('ubi-diag'), diagout: $('ubi-diagout'), diagcopy: $('ubi-diagcopy'),
+    diag: $('ubi-diag'), diagout: $('ubi-diagout'), diagcopy: $('ubi-diagcopy'), poke: $('ubi-poke'),
     ok: $('ubi-ok'), err: $('ubi-err'), skip: $('ubi-skip'), log: $('ubi-log'),
   };
 
@@ -3514,13 +3526,32 @@ window.__SOLVER__ = {
 
   els.answer.addEventListener('click', () => {
     const text = collectTaskText();
-    const solved = solveWithOptions(text, collectOptions().map(textOf)) || (lastHint?.solved ?? null);
-    if (!solved) return log('Нечего отвечать', 'warn');
+
+    // 1) задание в самом документе: варианты/поле ввода тут же
     const options = collectOptions();
-    const idx = options.length ? Solver.pickOption(solved, options.map(textOf)) : -1;
     const inputs = collectInputs();
-    if (options.length && idx === -1) return log('Ответ не найден среди вариантов', 'warn');
-    act(solved, options, idx, inputs, keyOf(text));
+    if (options.length || inputs.length) {
+      const solved = solveWithOptions(text, options.map(textOf)) || (lastHint?.solved ?? null);
+      if (!solved) return log('Нечего отвечать', 'warn');
+      const idx = options.length ? Solver.pickOption(solved, options.map(textOf)) : -1;
+      if (options.length && idx === -1) return log('Ответ не найден среди вариантов', 'warn');
+      act(solved, options, idx, inputs, keyOf(text));
+      return;
+    }
+
+    // 2) задание во фрейме: решаем и передаём ответ внутрь фрейма
+    const frames = frameTasks().filter((f) => looksLikeTask(f.taskText));
+    if (frames.length) {
+      const best = frames.sort((a, b) => b.taskText.length - a.taskText.length)[0];
+      log('Задание во фрейме — отправляю ответ внутрь', 'info');
+      solveInFrame(best, { force: true });
+      return;
+    }
+
+    // 3) последний шанс: показать хотя бы решение
+    const solved = solveWithOptions(text, []) || (lastHint?.solved ?? null);
+    if (!solved) return log('Нечего отвечать', 'warn');
+    log(`Ответ: ${solved.answer}. Поля ввода не нашёл — нажмите «Открыть клавиатуру»`, 'warn');
   });
 
   /** Копирование текста в буфер (с запасным путём для http и старых браузеров) */
@@ -3578,8 +3609,13 @@ window.__SOLVER__ = {
       lines.push(`фреймов с текстом задания: ${framesSeen.length}`);
       for (const f of framesSeen) {
       lines.push(` · ${f.taskText.slice(0, 80)}`);
-      lines.push(`   вариантов во фрейме: ${f.options.length}, поле ввода: ${f.hasMathField ? 'да' : 'нет'}`);
+      lines.push(
+        `   вариантов во фрейме: ${f.options.length}, поле ввода: ${f.hasMathField ? 'да' : 'нет'}, ` +
+          `клавиатура: ${f.keyboardOpen ? 'открыта' : 'закрыта'}`,
+      );
       if (f.keys && f.keys.length) lines.push(`   клавиши: ${f.keys.join(' ')}`);
+      if (f.href) lines.push(`   адрес фрейма: ${f.href}`);
+      if (f.domHint) lines.push(`   элементы: ${String(f.domHint).slice(0, 300)}`);
     }
       if (roots.length > 1 && !framesSeen.length) {
         lines.push(' ! задание во фрейме, но frames.js не прислал текст — проверьте, что расширение обновлено (⟳)');
@@ -3630,6 +3666,12 @@ window.__SOLVER__ = {
     state.diagnostics = out;
     const ok = await copyText(out);
     log(ok ? 'Диагностика скопирована — вставьте её в чат' : 'Не удалось скопировать', ok ? 'ok' : 'warn');
+  });
+
+  els.poke.addEventListener('click', () => {
+    const done = pokeFrame();
+    log(done ? 'Кликнул по фрейму — клавиатура должна появиться' : 'Фрейм не найден', done ? 'ok' : 'warn');
+    setTimeout(() => log('Если клавиатура появилась — нажмите «Ответить»'), 600);
   });
 
   els.rule.addEventListener('click', () => {
@@ -3703,6 +3745,36 @@ window.__SOLVER__ = {
 
   const framePeek = new Map(); // frameId -> {taskText, options, at}
 
+  /**
+   * Запасной путь: если фрейм не ответил на сообщение (например, в нём
+   * нет нашего скрипта), открываем клавиатуру кликом по фрейму из верхнего
+   * документа. Тогда учи.ру показывает кнопки в самом фрейме, и они
+   * становятся частью его DOM — дальше работает обычный путь.
+   */
+  function pokeFrame() {
+    const frames = [...document.querySelectorAll('iframe')].filter((f) => f.getBoundingClientRect().height > 150);
+    if (!frames.length) return false;
+    const f = frames.sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0];
+    try {
+      const r = f.getBoundingClientRect();
+      const opts = {
+        bubbles: true,
+        cancelable: true,
+        clientX: r.left + r.width / 2,
+        clientY: r.top + Math.min(r.height * 0.45, 260),
+      };
+      f.dispatchEvent(new PointerEvent('pointerdown', opts));
+      f.dispatchEvent(new MouseEvent('mousedown', opts));
+      f.dispatchEvent(new PointerEvent('pointerup', opts));
+      f.dispatchEvent(new MouseEvent('mouseup', opts));
+      f.click();
+      log('Кликнул по фрейму, чтобы открыть клавиатуру', 'info');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Отправить настройки и ответ во фреймы (кликать нужно там, где DOM задания) */
   function broadcast(type, payload) {
     const targets = [...document.querySelectorAll('iframe')];
@@ -3731,7 +3803,14 @@ window.__SOLVER__ = {
     }
 
     if (data.type === 'uchi-bot:frame-answer-done') {
-      log('Фрейм ответил: ' + (data.answer || ''), 'info');
+      state.frameAnswered = true;
+      state.frameAnsweredAt = Date.now();
+      log(
+        data.ok === false
+          ? 'Фрейм не смог ввести ответ — нужен клик по формуле'
+          : `Фрейм ввёл ответ: ${data.answer || ''}${data.okPressed ? ' (нажал OK)' : ''}`,
+        data.ok === false ? 'warn' : 'ok',
+      );
     }
   });
 
