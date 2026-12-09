@@ -1435,8 +1435,29 @@ function ordinalNumber(n) {
 /* ------------------------------------------------------------------ */
 /* Нормализация                                                        */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Учи.ру отдаёт формулы в разметке MathQuill: `$class{x-y}=-(class{ })$`,
+ * `\frac{1}{2}`, `\cdot`, `\placeholder{}`. Для решателя это мусор,
+ * поэтому переводим разметку в обычную математику ещё до правил.
+ */
+function demathquill(src) {
+  let s = String(src || '');
+  s = s.replace(/\$/g, ' ');                                 // $-обёртки формул: содержимое оставляем
+  s = s.replace(/\bclass\s*\{([^{}]*)\}/gi, '$1');       // class{...} -> ...
+  s = s.replace(/\b(?:placeholder|mathquill)\s*\{[^{}]*\}/gi, ' ');
+  s = s.replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/gi, '($1)/($2)');
+  s = s.replace(/\\(?:cdot|times)/gi, '*');
+  s = s.replace(/\\(?:div)/gi, ':');
+  s = s.replace(/\\(?:left|right)/gi, '');
+  s = s.replace(/\\[,;:! ]/g, ' ');
+  s = s.replace(/\^\s*\{?\s*2\s*\}?/g, '^2');
+  s = s.replace(/[{}]/g, ' ');
+  s = s.replace(/\u200b/g, '');                            // zero-width space из редактора
+  return s.replace(/\s+/g, ' ').trim();
+}
 function norm(s) {
-  return String(s || '')
+  return demathquill(s)
     .toLowerCase()
     .replace(/(?<![a-zа-я])х(?![a-zа-я])/g, 'x')
     .replace(/\u00a0/g, ' ')
@@ -1905,6 +1926,121 @@ rule('compare_ops', (t) => /(во сколько раз|в\s+\d+\s+раз|на\s
   if (times) return { answer: fmt(more ? nums[0].mul(nums[1]) : nums[0].div(nums[1])), kind: 'compare', confidence: 0.78 };
   return { answer: fmt(more ? nums[0].add(nums[1]) : nums[0].sub(nums[1])), kind: 'compare', confidence: 0.75 };
 });
+
+/* --- 9.5 Алгебраические преобразования (учи.ру, карточки с формулой) --- */
+
+/**
+ * Разобрать алгебраическое выражение в сумму членов: [{ sign, coef, vars }].
+ * Понимает «−a − b», «-(a-b)», «5x - 2y», «a(b+c)» не раскрывает — такие
+ * задачи решаются отдельными ветками.
+ */
+function parseTerms(src) {
+  const s = String(src)
+    .replace(/\s+/g, '')
+    .replace(/^\((.*)\)$/g, '$1');
+  if (!s) return null;
+
+  // раскрываем один уровень скобок со знаком: -(a-b) -> -a+b
+  const expandUnary = (text) => {
+    const m = /^([-+]?)\(([^()]*)\)$/.exec(text);
+    if (!m) return text;
+    const sign = m[1] === '-' ? -1 : 1;
+    const inner = m[2];
+    const parts = inner.match(/[+-]?[^+-]+/g) || [];
+    return parts.map((p, i) => {
+      const own = p.startsWith('-') ? -1 : 1;
+      const body = p.replace(/^[+-]/, '');
+      const eff = i === 0 && !p.startsWith('-') ? sign : sign * own;
+      return `${eff < 0 ? '-' : '+'}${body}`;
+    }).join('').replace(/^\+/, '');
+  };
+
+  const text = expandUnary(s);
+  const parts = text.match(/[+-]?[^+-]+/g);
+  if (!parts) return null;
+
+  const terms = [];
+  for (const raw of parts) {
+    const sign = raw.startsWith('-') ? -1 : 1;
+    const body = raw.replace(/^[+-]/, '');
+    if (!body) continue;
+    const m = /^(\d+(?:[.,]\d+)?(?:\/\d+)?)?([a-zа-я]+)?$/i.exec(body);
+    if (!m) return null;
+    const coefRaw = m[1];
+    const varsRaw = m[2];
+    const coef = coefRaw ? Number(String(coefRaw).replace(',', '.')) : 1;
+    const vars = varsRaw ? [...varsRaw.toLowerCase()].sort().join('') : '';
+    terms.push({ sign, coef, vars });
+  }
+  return terms.length ? terms : null;
+}
+
+const termToStr = (t, first = false) => {
+  const body = `${t.coef === 1 && t.vars ? '' : t.coef}${t.vars}`;
+  return `${first ? (t.sign < 0 ? '-' : '') : t.sign < 0 ? ' - ' : ' + '}${body}`;
+};
+
+/** Математическая часть задания: «x − y», «−a − b», «6a + 9b» */
+function mathExprOf(t) {
+  const m = /([-+]?\s*\(?\s*[-+]?\s*\d*\s*[a-zа-я](?:\s*[-+]\s*\d*\s*[a-zа-я])+\s*\)?)/i.exec(t);
+  return m ? m[1] : null;
+}
+
+rule(
+  'algebra_factor',
+  (t) =>
+    /вынеси|вынести|за\s*скобк|разложи\s+на|упрости|приведи\s+подобные/.test(t) ||
+    // шаблон учи.ру: "x - y = - ( )" — поле после минуса
+    /=\s*[-−]\s*\(\s*\)/.test(t),
+  (t) => {
+    const expr = mathExprOf(t);
+    if (!expr) return null;
+    const terms = parseTerms(expr);
+    if (!terms || terms.length < 2) return null;
+
+    // Шаблон «… = − ( )»: внутрь скобок идёт выражение со снятым минусом,
+    // то есть все знаки переворачиваются: x − y = −(y − x)
+    const boxAfterMinus = /=\s*[-−+]\s*\(\s*\)/.test(t) || /[-−]\s*\(\s*\)\s*$/.test(t);
+
+    if (boxAfterMinus) {
+      const flipped = terms.map((x, i) => termToStr({ ...x, sign: -x.sign }, i === 0)).join('');
+      // то же самое в обратном порядке слагаемых: x − y = −(y − x)
+      const reversed = [...terms].reverse().map((x, i) => termToStr({ ...x, sign: -x.sign }, i === 0)).join('');
+      return {
+        answer: flipped,
+        alt: [flipped.replace(/\s+/g, ''), reversed, reversed.replace(/\s+/g, '')].filter(
+          (x, i, arr) => x && arr.indexOf(x) === i,
+        ),
+        kind: 'algebra_factor',
+        confidence: 0.88,
+        explain: 'сняли минус: знаки внутри скобок меняются',
+      };
+    }
+
+    const allMinus = terms.every((x) => x.sign < 0);
+    if (allMinus) {
+      const inner = terms.map((x, i) => termToStr({ ...x, sign: 1 }, i === 0)).join('');
+      return {
+        answer: `-(${inner})`,
+        alt: [`-( ${inner} )`, `−(${inner})`, `-(${inner.replace(/\s+/g, '')})`],
+        kind: 'algebra_factor',
+        confidence: 0.9,
+        explain: 'все слагаемые отрицательные — минус выносится за скобки',
+      };
+    }
+
+    // общий числовой множитель: 6a + 9b = 3(2a + 3b)
+    const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+    const g = terms.map((x) => Math.abs(x.coef)).reduce((a, b) => gcd(a, b), 0);
+    if (g > 1) {
+      const inner = terms.map((x, i) => termToStr({ ...x, coef: x.coef / g }, i === 0)).join('');
+      return { answer: `${g}(${inner})`, kind: 'algebra_factor', confidence: 0.85, explain: `общий множитель ${g}` };
+    }
+
+    const plain = terms.map((x, i) => termToStr(x, i === 0)).join('');
+    return { answer: plain, kind: 'algebra_simplify', confidence: 0.6, explain: 'упрощение без общего множителя' };
+  },
+);
 
 /* --- 10. Арифметика / сравнение (в т.ч. дроби) --- */
 rule('arithmetic', (t) => /[\d]/.test(t), (t) => {

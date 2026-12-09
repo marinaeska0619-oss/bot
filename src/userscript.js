@@ -1270,7 +1270,10 @@
     const framesSeen = frameTasks();
     if (roots.length > 1 || framesSeen.length) {
       lines.push(`фреймов с текстом задания: ${framesSeen.length}`);
-      for (const f of framesSeen) lines.push(` · ${f.taskText.slice(0, 80)}`);
+      for (const f of framesSeen) {
+      lines.push(` · ${f.taskText.slice(0, 80)}`);
+      lines.push(`   вариантов во фрейме: ${f.options.length}`);
+    }
       if (roots.length > 1 && !framesSeen.length) {
         lines.push(' ! задание во фрейме, но frames.js не прислал текст — проверьте, что расширение обновлено (⟳)');
       }

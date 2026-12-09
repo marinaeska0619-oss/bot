@@ -63,6 +63,13 @@
 
   const isVisibleAny = (el) => isVisible(el);
 
+  /** Мягкая проверка: элемент в DOM и не скрыт display:none/visibility:hidden */
+  function isAttachedVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const st = getComputedStyle(el);
+    return st.display !== 'none' && st.visibility !== 'hidden';
+  }
+
   /** shadow-корни этого документа */
   function shadowRoots() {
     const out = [];
@@ -76,7 +83,7 @@
     return out;
   }
 
-  function qsa(selector) {
+  function qsa(selector, { needsSize = true } = {}) {
     const out = [];
     const seen = new Set();
     for (const root of [document, ...shadowRoots()]) {
@@ -89,7 +96,7 @@
       for (const el of found) {
         if (seen.has(el)) continue;
         seen.add(el);
-        if (isVisibleAny(el)) out.push(el);
+        if (needsSize ? isVisibleAny(el) : isAttachedVisible(el)) out.push(el);
       }
     }
     return out;
@@ -141,7 +148,65 @@
     return best ? best.items : [];
   }
 
-  const collectInputs = () => qsa(sel('input')).filter((el) => !el.readOnly && !el.disabled);
+  /**
+   * Поля ввода: обычные input/textarea + MathQuill (учи.ру использует его
+   * для формул: `<span class="mq-textarea"><textarea>` + скрытая панель
+   * с кнопками `+ − · a b x y 1 2 3 … OK`), а также contenteditable.
+   */
+  const MATHQUILl_SEL = [
+    '.mq-textarea textarea',
+    '.mq-textarea',
+    'textarea.mq',
+    '[class*="mathquill" i] textarea',
+    '.MathQuill',
+    '.mq-root-block',
+    '[class*="mq-" i] textarea',
+    '[contenteditable="true"]',
+  ].join(',');
+
+  /** Кликабельное «поле» MathQuill — по нему открывается клавиатура */
+  function findMathField() {
+    const root = qsa(MATHQUILl_SEL, { needsSize: false })[0];
+    if (!root) return null;
+    if (root.tagName === 'TEXTAREA' || root.tagName === 'INPUT') return root;
+    const area = root.querySelector('textarea');
+    return area || root;
+  }
+
+  /** Виртуальная клавиатура учи.ру: кнопки с символами */
+  function keyboardButtons() {
+    const keys = qsa('button,[role="button"],span[class*="key" i],[class*="keyboard" i] *');
+    return keys.filter((el) => {
+      const t = textOf(el);
+      return t && t.length <= 4 && !/^(OK|ок|далее|дальше)$/i.test(t);
+    });
+  }
+
+  /** Набрать выражение, кликая по клавишам виртуальной клавиатуры */
+  function typeOnVirtualKeyboard(expression) {
+    const keys = keyboardButtons();
+    if (!keys.length) return 0;
+    const bySymbol = new Map();
+    for (const el of keys) {
+      const t = textOf(el).replace(/\s+/g, '');
+      if (!bySymbol.has(t)) bySymbol.set(t, el);
+    }
+    let typed = 0;
+    for (const ch of String(expression).replace(/\s+/g, '').replace(/−/g, '-')) {
+      const el = bySymbol.get(ch) || bySymbol.get(ch === '-' ? '−' : ch);
+      if (!el) continue;
+      clickHuman(el);
+      typed++;
+    }
+    return typed;
+  }
+
+  const collectInputs = () => {
+    const plain = qsa(sel('input')).filter((el) => !el.readOnly && !el.disabled);
+    if (plain.length) return plain;
+    const mq = findMathField();
+    return mq ? [mq] : [];
+  };
 
   function textWithout(el, exclude) {
     if (!el) return '';
@@ -250,7 +315,15 @@
   const keyOf = (t) => t.slice(0, 220).replace(/\s+/g, ' ').toLowerCase();
 
   function snapshot() {
-    const taskText = collectTaskText();
+    let taskText = collectTaskText();
+    // только заголовок («Вынеси минус за скобки») — тоже валидное задание,
+    // если поле ввода/варианты есть рядом
+    if (!taskText) {
+      const hint = qsa('h1,h2,h3,p,[class*="title" i],[class*="instruction" i]')
+        .map(textOf)
+        .find((t) => t && t.length >= 10 && t.length <= 160 && looksLikeTask(t));
+      if (hint) taskText = hint;
+    }
     if (!taskText) return null;
     const options = collectOptionNodes();
     return {
@@ -290,6 +363,61 @@
     return null;
   }
 
+  /** Записать ответ в поле (обычное или MathQuill) и подтвердить «OK» */
+  function writeAnswer(answer) {
+    const mq = qsa(MATHQUILl_SEL, { needsSize: false });
+    const area = mq.find((el) => el.tagName === 'TEXTAREA' || el.tagName === 'INPUT');
+    const root = mq.find((el) => String(el.className || '').includes('mq-root-block'));
+
+    // 1) MathQuill: пробуем API, если он есть
+    for (const el of [area, root, ...mq]) {
+      try {
+        const api = el && (el.__mathquill || el.mathquill);
+        if (api && typeof api.latex === 'function') {
+          api.latex(String(answer));
+          return true;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // 2) скрытая textarea MathQuill: значение + input
+    if (area) {
+      area.focus();
+      setInputValue(area, String(answer));
+      if (textOf(root || document.body).includes(String(answer))) return true;
+    }
+
+    // 3) виртуальная клавиатура: кликаем по символам
+    const field = root || area;
+    if (field) clickHuman(field);
+    const typed = typeOnVirtualKeyboard(String(answer));
+    if (typed) return true;
+
+    // 4) contenteditable
+    const editable = qsa('[contenteditable="true"]')[0];
+    if (editable) {
+      editable.focus();
+      editable.textContent = String(answer);
+      editable.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+    return false;
+  }
+
+  /** Нажать «OK»/Enter, если он есть на клавиатуре учи.ру */
+  function pressOk() {
+    const ok = qsa('button,[role="button"],span,div').find(
+      (el) => isVisible(el) && /^(ok|ок)$/i.test(textOf(el)),
+    );
+    if (ok) {
+      clickHuman(ok);
+      return true;
+    }
+    return false;
+  }
+
   function performAnswer({ answer, optionText, taskText }) {
     if (!cfg.enabled || cfg.dryRun) return;
     const options = collectOptionNodes();
@@ -310,13 +438,23 @@
       return;
     }
 
-    if (inputs.length) {
+    if (inputs.length || qsa(MATHQUILl_SEL, { needsSize: false }).length) {
       state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
-      setInputValue(inputs[0], answer);
+      const ok = writeAnswer(answer);
       setTimeout(() => {
-        const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
-        if (btn) clickHuman(btn);
-      }, 300);
+        if (!pressOk()) {
+          const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
+          if (btn) clickHuman(btn);
+        }
+        try {
+          window.parent.postMessage(
+            { type: `${BOT}:frame-answer-done`, answer: String(answer), ok },
+            '*',
+          );
+        } catch {
+          /* ignore */
+        }
+      }, 350);
     }
   }
 
@@ -336,7 +474,8 @@
     if (!snap) return;
     if (state.solvedKeys.has(keyOf(snap.taskText))) return;
     const now = Date.now();
-    if (now - state.lastSent < 900 && keyOf(snap.taskText) === state.lastKey) return;
+    const same = keyOf(snap.taskText) === state.lastKey;
+    if (same && now - state.lastSent < 5000) return; // heartbeat раз в 5 с
     state.lastKey = keyOf(snap.taskText);
     state.lastSent = now;
     post(snap);

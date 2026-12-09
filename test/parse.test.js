@@ -165,3 +165,26 @@ test('версия расширения видна в диагностике', (
   assert.match(diag, /iframe: 0/);
   w.close();
 });
+
+test('MathQuill-разметка превращается в математику', async () => {
+  const { norm, demathquill, solve } = await import('../src/core/solver.js');
+  assert.equal(demathquill('$class{x-y}=-(class{ })$'), 'x-y=-( )');
+  assert.match(norm('Вынеси минус за скобки $class{x-y}=-(class{ })$ x − y = − (  )'), /x - y = - \( \)/);
+  const r = solve('Вынеси минус за скобки $class{x-y}=-(class{ })$ x − y = − (  )');
+  assert.ok(r, 'задание распознано');
+  assert.equal(r.rule, 'algebra_factor');
+  assert.ok(r.alt.includes('y - x') || r.alt.includes('y-x'), 'вариант «y − x» в списке');
+});
+
+test('правило «вынеси минус за скобки»', async () => {
+  const { solve } = await import('../src/core/solver.js');
+  assert.equal(solve('Вынеси минус за скобки: −a − b').answer, '-(a + b)');
+  assert.equal(solve('Вынеси общий множитель: 6a + 9b').answer, '3(2a + 3b)');
+});
+
+test('frames.js умеет MathQuill и виртуальную клавиатуру', () => {
+  const src = readFileSync(join(root, 'extension', 'frames.js'), 'utf8');
+  for (const needle of ['mq-textarea', 'MathQuill', 'typeOnVirtualKeyboard', 'pressOk', 'writeAnswer']) {
+    assert.ok(src.includes(needle), `в frames.js есть ${needle}`);
+  }
+});
