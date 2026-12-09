@@ -1445,7 +1445,8 @@ function ordinalNumber(n) {
 function demathquill(src) {
   let s = String(src || '');
   s = s.replace(/\$/g, ' ');                                 // $-обёртки формул: содержимое оставляем
-  s = s.replace(/\bclass\s*\{([^{}]*)\}/gi, '$1');       // class{...} -> ...
+  // class{...} -> ...  (может стоять вплотную к буквам: «2yclass{-}»)
+  for (let i = 0; i < 3; i++) s = s.replace(/class\s*\{([^{}]*)\}/gi, '$1');
   s = s.replace(/\b(?:placeholder|mathquill)\s*\{[^{}]*\}/gi, ' ');
   s = s.replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/gi, '($1)/($2)');
   s = s.replace(/\\(?:cdot|times)/gi, '*');
@@ -1459,6 +1460,9 @@ function demathquill(src) {
 }
 function norm(s) {
   return demathquill(s)
+    .replace(/до\s+конца\s+акции[^.]*\.?/gi, ' ')
+    .replace(/полный\s+доступ/gi, ' ')
+    .replace(/\bродителю\b|\bпомощь\b|\bпрофиль\b/gi, ' ')
     .toLowerCase()
     .replace(/(?<![a-zа-я])х(?![a-zа-я])/g, 'x')
     .replace(/\u00a0/g, ' ')
@@ -2042,6 +2046,133 @@ rule(
     return { answer: plain, kind: 'algebra_simplify', confidence: 0.6, explain: 'упрощение без общего множителя' };
   },
 );
+
+/* --- 9.6 Раскрытие скобок (карточки со знаками «+ / −») --- */
+
+/**
+ * Разобрать выражение с одним уровнем скобок:
+ *   «2y-(3z-xy+x)»          -> { pre: terms(2y), inner: terms(3z, -xy, x) }
+ *   «-(a+b)»                -> { pre: [], inner: terms(a, b) }
+ *   «2y-(3z-xy+x)=( )»      -> то же (правая часть отбрасывается)
+ */
+function splitBrackets(src) {
+  let s = String(src).replace(/\s+/g, '');
+  // «Раскрой скобки: 2y-(3z-xy+x)=» — отрезаем словесную шапку от последнего
+  // двоеточия (раньше «скобки:» оставалось и ломало разбор)
+  const colon = Math.max(s.lastIndexOf(':'), s.lastIndexOf('：'));
+  if (colon !== -1) s = s.slice(colon + 1);
+  // правая часть после «=» (если это не «=» в конце) не нужна
+  const eq = s.indexOf('=');
+  if (eq > 0 && eq < s.length - 1) s = s.slice(0, eq);
+  s = s.replace(/=$/, '');
+
+  const open = s.indexOf('(');
+  if (open === -1) return null;
+  const close = s.lastIndexOf(')');
+  if (close <= open) return null;
+
+  const pre = s.slice(0, open).replace(/[-+]$/, '');
+  const innerRaw = s.slice(open + 1, close);
+  const signBefore = s.slice(0, open).endsWith('-') ? -1 : 1;
+
+  const preTerms = pre ? parseTerms(pre) : [];
+  const innerTerms = parseTerms(innerRaw);
+  if (preTerms === null || innerTerms === null) return null;
+  if (!innerTerms.length) return null;
+  return { pre: preTerms, inner: innerTerms, signBefore };
+}
+
+/** Умножить члены на множитель-одночлен */
+function multiplyTerms(terms, factorSign, factorVars = '', factorCoef = 1) {
+  return terms.map((t) => {
+    if (!factorVars) return { ...t, sign: t.sign * factorSign, coef: t.coef * factorCoef };
+    // умножаем на одночлен: коэффициент перемножаем, буквы объединяем
+    const vars = [...`${t.vars}${factorVars}`].sort().join('');
+    return { sign: t.sign * factorSign, coef: t.coef * factorCoef, vars };
+  });
+}
+
+/** Привести подобные члены */
+function combineTerms(terms) {
+  const map = new Map();
+  const order = [];
+  for (const t of terms) {
+    if (!map.has(t.vars)) {
+      map.set(t.vars, { ...t });
+      order.push(t.vars);
+    } else {
+      const cur = map.get(t.vars);
+      cur.coef += t.sign * t.coef;
+      cur.sign = cur.coef < 0 ? -1 : 1;
+      cur.coef = Math.abs(cur.coef);
+    }
+  }
+  return order.map((v) => map.get(v)).filter((t) => t.coef !== 0);
+}
+
+rule(
+  'algebra_expand',
+  (t) =>
+    /раскро|раскры|раскрыть/.test(t) ||
+    (/[-+]\s*\(/.test(t.replace(/\s+/g, '')) && /[a-z]/i.test(t)),
+
+  (t) => {
+    const br = splitBrackets(t);
+    if (!br) return null;
+    const { pre, inner, signBefore } = br;
+
+    // «2y - (3z - xy + x)»: умножаем содержимое скобок на -1 и добавляем префикс
+    const expanded = [...pre, ...multiplyTerms(inner, signBefore)];
+    const combined = combineTerms(expanded);
+
+    // «до конца акции» — это не часть задания; в ответе даём только выражение
+    const asString = (terms) => terms.map((x, i) => termToStr(x, i === 0)).join('');
+
+    // 1) множитель перед скобкой: 2y·(3z−xy+x), 5(a+b), −(a−b)
+    if (pre.length === 1 && signBefore === 1) {
+      const f = pre[0];
+      const distributed = multiplyTerms(inner, f.sign, f.vars, f.coef);
+      const answer = combineTerms(distributed);
+      return {
+        answer: asString(answer),
+        alt: [asString(answer).replace(/\s+/g, '')],
+        kind: 'algebra_expand',
+        confidence: 0.82,
+        explain: 'раскрыли скобки и умножили на одночлен',
+      };
+    }
+
+    return {
+      answer: asString(combined),
+      alt: [asString(combined).replace(/\s+/g, '')],
+      kind: 'algebra_expand',
+      confidence: 0.9,
+      explain: 'раскрыли скобки, знаки внутри поменялись',
+    };
+  },
+);
+
+/** Беззнаковый ответ: «2y - 3z + xy - x» -> «2y3zxyx» (для сверки со знаками) */
+function signFree(text) {
+  return norm(text).replace(/[^0-9a-zа-я]/g, '');
+}
+
+/**
+ * Разобрать ответ «раскрой скобки» в последовательность знаков и слагаемых.
+ * «2y - 3z + xy - x» -> [{ sign: 1, body: '2y' }, { sign: -1, body: '3z' }, ...]
+ */
+function parseAnswerTerms(text) {
+  const s = norm(text).replace(/\s+/g, '');
+  const parts = s.match(/[+-]?[^+-]+/g);
+  if (!parts) return [];
+  return parts
+    .map((raw) => {
+      const sign = raw.startsWith('-') ? -1 : 1;
+      const body = raw.replace(/^[+-]/, '').replace(/[=()]/g, '');
+      return body ? { sign, body } : null;
+    })
+    .filter(Boolean);
+}
 
 /* --- 10. Арифметика / сравнение (в т.ч. дроби) --- */
 rule('arithmetic', (t) => /[\d]/.test(t), (t) => {
@@ -3051,7 +3182,9 @@ window.__SOLVER__ = {
 
     // 2) Если нет — ищем во фреймах и решаем «руками» фрейма.
     if (!localOk) {
-      const frames = frameTasks().filter((f) => looksLikeTask(f.taskText));
+      const frames = frameTasks().filter(
+        (f) => looksLikeTask(f.taskText) && (f.options.length || f.hasMathField || f.signSlots),
+      );
       if (frames.length) {
         const best = frames.sort((a, b) => b.taskText.length - a.taskText.length)[0];
         solveInFrame(best);
@@ -3155,6 +3288,39 @@ window.__SOLVER__ = {
     setTimeout(() => tick(), 120);
   }
 
+  /**
+   * Знаки для карточек «Раскрой скобки»: в условии дано выражение, а в ответе
+   * нужно расставить «+ / −» между теми же слагаемыми.
+   *
+   * Возвращает массив [1, -1, ...] (по одному на кружок) или null.
+   */
+  function signsForSlots(taskText, count) {
+    if (!count) return null;
+    const solved = Solver.solve(taskText);
+    if (!solved || !/^algebra_/.test(solved.rule || '')) return null;
+
+    const terms = Solver.parseAnswerTerms(solved.answer);
+    if (!terms.length) return null;
+
+    // беззнаковая последовательность слагаемых из ответа и из условия
+    const answerBodies = terms.map((t) => t.body.replace(/[^0-9a-zа-я]/gi, ''));
+    const taskBodies = Solver.signFree(taskText);
+
+    // слагаемые ответа должны идти в том же порядке, что и в карточке
+    let pos = 0;
+    const ordered = [];
+    for (const body of answerBodies) {
+      const at = taskBodies.indexOf(body, pos);
+      if (at === -1) return null;
+      ordered.push({ body, at });
+      pos = at + body.length;
+    }
+    ordered.sort((a, b) => a.at - b.at);
+
+    const signs = ordered.map((o) => (terms.find((t) => t.body === o.body) || {}).sign || 1);
+    return signs.length === count ? signs : null;
+  }
+
   /** Решение задачи, найденной во фрейме: считаем здесь, отвечаем там */
   function solveInFrame(frame, { force = false } = {}) {
     const key = keyOf(frame.taskText);
@@ -3176,6 +3342,30 @@ window.__SOLVER__ = {
     if (solved.confidence < cfg.minConfidence) {
       state.lastResult = { ...solved, lowConfidence: true };
       setHint(solved, frame.taskText, `Низкая уверенность (${solved.confidence.toFixed(2)}) — пропускаю`);
+      return;
+    }
+
+    // карточка со знаками «+ / −»: вместо вариантов расставляем знаки
+    const signs = signsForSlots(frame.taskText, frame.signSlots || 0);
+    if (signs) {
+      setHint(
+        { ...solved, answer: signs.map((x) => (x > 0 ? '+' : '−')).join(' ') },
+        frame.taskText,
+        cfg.dryRun ? 'Подсказка (клики выключены)' : 'Ставлю знаки…',
+      );
+      state.lastResult = solved;
+      if (cfg.dryRun || state.hintOnly) return;
+      if (!force && state.pendingKey === key && Date.now() - state.pendingAt < 4000) return;
+      state.pendingKey = key;
+      state.pendingAt = Date.now();
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      state.answerTimes.push(Date.now());
+      log(`Ставлю знаки: ${signs.map((x) => (x > 0 ? '+' : '−')).join(' ')}`);
+      broadcast('uchi-bot:frame-answer', {
+        answer: solved.answer,
+        answerSigns: signs,
+        taskText: frame.taskText,
+      });
       return;
     }
 

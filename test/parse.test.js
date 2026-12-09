@@ -277,5 +277,63 @@ test('фрейм: клик по формуле открывает клавиат
   assert.match(typed, /x\+yOK$/, 'символы набраны и нажат OK');
   const done = posted.find((m) => m.type === 'uchi-bot:frame-answer-done');
   assert.ok(done && done.ok, 'фрейм отчитался об успешном вводе');
-  process.exit(0);
+});
+
+test('раскрытие скобок: 2y − (3z − xy + x)', async () => {
+  const { solve } = await import('../src/core/solver.js');
+  const t = 'до конца акции. $2yclass{-}(class{3z}class{-}class{xy}class{+}class{x})=$ 2y−(3z−xy+x)=';
+  const r = solve(t);
+  assert.ok(r, 'задание распознано');
+  assert.equal(r.rule, 'algebra_expand');
+  assert.equal(r.answer, '2y - 3z + xy - x');
+  assert.equal(solve('Раскрой скобки: −(a + b)').answer, '-a - b');
+  assert.equal(solve('Раскрой скобки: 5(a + b)').answer, '5a + 5b');
+});
+
+test('знаки для кружков вычисляются из условия', async () => {
+  const src = readFileSync(join(root, 'extension', 'content.js'), 'utf8');
+  assert.ok(src.includes('signsForSlots'), 'есть расчёт знаков');
+  const { solve, parseAnswerTerms, signFree } = await import('../src/core/solver.js');
+  const r = solve('2y-(3z-xy+x)=');
+  const terms = parseAnswerTerms(r.answer);
+  assert.deepEqual(terms.map((t) => t.sign), [1, -1, 1, -1], 'знаки 2y + , 3z − , xy + , x −');
+  // беззнаковая последовательность сохраняет порядок слагаемых
+  const bodies = terms.map((t) => t.body);
+  let pos = 0;
+  for (const b of bodies) {
+    const at = signFree('2y-(3z-xy+x)=').indexOf(b, pos);
+    assert.ok(at >= 0, `слагаемое ${b} найдено по порядку`);
+    pos = at + b.length;
+  }
+});
+
+test('фрейм находит кружки «+ / −» и умеет ставить знак', () => {
+  const src = readFileSync(join(root, 'extension', 'frames.js'), 'utf8');
+  for (const needle of ['signSlots', 'setSign', 'readSigns', 'answerSigns']) {
+    assert.ok(src.includes(needle), `в frames.js есть ${needle}`);
+  }
+});
+
+test('раскрытие скобок и расстановка знаков', async () => {
+  const { solve, parseAnswerTerms, signFree } = await import('../src/core/solver.js');
+  const r = solve('до конца акции. $2yclass{-}(class{3z}class{-}class{xy}class{+}class{x})=$ 2y−(3z−xy+x)=');
+  assert.ok(r && r.rule === 'algebra_expand', 'правило раскрытия скобок сработало');
+  assert.equal(r.answer, '2y - 3z + xy - x');
+  assert.equal(solve('Раскрой скобки: −(a + b)').answer, '-a - b');
+  assert.equal(solve('Раскрой скобки: 5(a + b)').answer, '5a + 5b');
+
+  const terms = parseAnswerTerms(r.answer);
+  assert.deepEqual(terms.map((t) => t.sign), [1, -1, 1, -1], 'знаки: 2y +, 3z −, xy +, x −');
+
+  let pos = 0;
+  for (const b of terms.map((t) => t.body)) {
+    const at = signFree('2y-(3z-xy+x)=').indexOf(b, pos);
+    assert.ok(at >= 0, `слагаемое ${b} идёт по порядку`);
+    pos = at + b.length;
+  }
+
+  const frames = readFileSync(join(root, 'extension', 'frames.js'), 'utf8');
+  for (const needle of ['signSlots', 'setSign', 'readSigns', 'answerSigns']) {
+    assert.ok(frames.includes(needle), `в frames.js есть ${needle}`);
+  }
 });

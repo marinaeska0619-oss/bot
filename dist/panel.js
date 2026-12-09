@@ -769,7 +769,9 @@
 
     // 2) Если нет — ищем во фреймах и решаем «руками» фрейма.
     if (!localOk) {
-      const frames = frameTasks().filter((f) => looksLikeTask(f.taskText));
+      const frames = frameTasks().filter(
+        (f) => looksLikeTask(f.taskText) && (f.options.length || f.hasMathField || f.signSlots),
+      );
       if (frames.length) {
         const best = frames.sort((a, b) => b.taskText.length - a.taskText.length)[0];
         solveInFrame(best);
@@ -873,6 +875,39 @@
     setTimeout(() => tick(), 120);
   }
 
+  /**
+   * Знаки для карточек «Раскрой скобки»: в условии дано выражение, а в ответе
+   * нужно расставить «+ / −» между теми же слагаемыми.
+   *
+   * Возвращает массив [1, -1, ...] (по одному на кружок) или null.
+   */
+  function signsForSlots(taskText, count) {
+    if (!count) return null;
+    const solved = Solver.solve(taskText);
+    if (!solved || !/^algebra_/.test(solved.rule || '')) return null;
+
+    const terms = Solver.parseAnswerTerms(solved.answer);
+    if (!terms.length) return null;
+
+    // беззнаковая последовательность слагаемых из ответа и из условия
+    const answerBodies = terms.map((t) => t.body.replace(/[^0-9a-zа-я]/gi, ''));
+    const taskBodies = Solver.signFree(taskText);
+
+    // слагаемые ответа должны идти в том же порядке, что и в карточке
+    let pos = 0;
+    const ordered = [];
+    for (const body of answerBodies) {
+      const at = taskBodies.indexOf(body, pos);
+      if (at === -1) return null;
+      ordered.push({ body, at });
+      pos = at + body.length;
+    }
+    ordered.sort((a, b) => a.at - b.at);
+
+    const signs = ordered.map((o) => (terms.find((t) => t.body === o.body) || {}).sign || 1);
+    return signs.length === count ? signs : null;
+  }
+
   /** Решение задачи, найденной во фрейме: считаем здесь, отвечаем там */
   function solveInFrame(frame, { force = false } = {}) {
     const key = keyOf(frame.taskText);
@@ -894,6 +929,30 @@
     if (solved.confidence < cfg.minConfidence) {
       state.lastResult = { ...solved, lowConfidence: true };
       setHint(solved, frame.taskText, `Низкая уверенность (${solved.confidence.toFixed(2)}) — пропускаю`);
+      return;
+    }
+
+    // карточка со знаками «+ / −»: вместо вариантов расставляем знаки
+    const signs = signsForSlots(frame.taskText, frame.signSlots || 0);
+    if (signs) {
+      setHint(
+        { ...solved, answer: signs.map((x) => (x > 0 ? '+' : '−')).join(' ') },
+        frame.taskText,
+        cfg.dryRun ? 'Подсказка (клики выключены)' : 'Ставлю знаки…',
+      );
+      state.lastResult = solved;
+      if (cfg.dryRun || state.hintOnly) return;
+      if (!force && state.pendingKey === key && Date.now() - state.pendingAt < 4000) return;
+      state.pendingKey = key;
+      state.pendingAt = Date.now();
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      state.answerTimes.push(Date.now());
+      log(`Ставлю знаки: ${signs.map((x) => (x > 0 ? '+' : '−')).join(' ')}`);
+      broadcast('uchi-bot:frame-answer', {
+        answer: solved.answer,
+        answerSigns: signs,
+        taskText: frame.taskText,
+      });
       return;
     }
 

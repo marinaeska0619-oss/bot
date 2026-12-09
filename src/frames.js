@@ -413,6 +413,8 @@
         formulaFields().length > 0 ||
         inputs.length > 0 ||
         Boolean(document.querySelector('.mq-root-block,.mq-textarea textarea,.MathQuill,[contenteditable="true"],[class*="formula" i],[class*="katex" i]')),
+      signSlots: signSlotCount(),
+      signs: readSigns(),
       keys: keyboardButtons().map((el) => textOf(el)).slice(0, 40),
       keyboardOpen: keyboardButtons().length > 0,
     };
@@ -479,6 +481,64 @@
       }
     }
     return out;
+  }
+
+  /**
+   * «Кружки» выбора знака в карточках «Раскрой скобки»: рядом стоят
+   * «+» и «−», в клик попадает один из них. Ищем пары/группы элементов,
+   * в которых встречаются и «+», и «−», и которые не являются клавиатурой.
+   */
+  function signSlots() {
+    const kb = keyboardContainers();
+    const plus = [];
+    const minus = [];
+    for (const el of qsa('button,[role="button"],span,div,label,i')) {
+      if (kb.some((k) => k.contains(el))) continue;
+      const t = textOf(el);
+      if (t !== '+' && t !== '−' && t !== '-' && t !== '–') continue;
+      // нужен именно маленький «кружок», а не кнопка на всю ширину
+      const r = el.getBoundingClientRect();
+      if (r.width > 120 || r.height > 120) continue;
+      (t === '+' ? plus : minus).push(el);
+    }
+    if (!plus.length || !minus.length) return [];
+    // группируем по ближайшему общему предку
+    const slots = [];
+    for (const p of plus) {
+      const best = minus.find((m) => m.parentElement === p.parentElement) || minus[0];
+      slots.push({ plus: p, minus: best, parent: p.parentElement });
+    }
+    // уникальные позиции по вертикали
+    const uniq = [];
+    for (const s of slots) {
+      const y = Math.round(s.plus.getBoundingClientRect().top / 8);
+      if (!uniq.some((u) => Math.round(u.plus.getBoundingClientRect().top / 8) === y)) uniq.push(s);
+    }
+    return uniq.sort((a, b) => a.plus.getBoundingClientRect().top - b.plus.getBoundingClientRect().top);
+  }
+
+  /** Сколько знаков надо выбрать в этой карточке */
+  const signSlotCount = () => signSlots().length;
+
+  /** Поставить нужный знак в i-й кружок: кликаем «+» или «−» */
+  function setSign(i, sign) {
+    const slots = signSlots();
+    const slot = slots[i];
+    if (!slot) return false;
+    const el = sign > 0 ? slot.plus : slot.minus;
+    if (!el) return false;
+    clickHuman(el);
+    return true;
+  }
+
+  /** Прочитать выбранные знаки: для каждого кружка ближайший выбранный символ */
+  function readSigns() {
+    return signSlots().map((slot) => {
+      const txt = textOf(slot.parent);
+      const m = /([+−-])/.exec(txt);
+      if (!m) return 0;
+      return m[1] === '+' ? 1 : -1;
+    });
   }
 
   /** Дождаться условия (клавиатура появляется не сразу) */
@@ -592,7 +652,7 @@
     return false;
   }
 
-  async function performAnswer({ answer, optionText, taskText }) {
+  async function performAnswer({ answer, optionText, taskText, answerSigns }) {
     if (!cfg.enabled || cfg.dryRun) return;
     const options = collectOptionNodes();
     const key = keyOf(taskText || collectTaskText());
@@ -623,6 +683,24 @@
         const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
         if (btn) clickHuman(btn);
       }, 300);
+      return;
+    }
+
+    // Карточка «Раскрой скобки»: вместо ввода — выбрать знаки в кружках
+    const slots = signSlotCount();
+    if (slots && Array.isArray(answerSigns) && answerSigns.length) {
+      state.attempts.set(key, (state.attempts.get(key) || 0) + 1);
+      let applied = 0;
+      for (let i = 0; i < Math.min(slots, answerSigns.length); i++) {
+        if (setSign(i, answerSigns[i])) applied++;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+      const pressed = pressOk();
+      if (!pressed) {
+        const btn = qsa(sel('submit')).find((el) => /^(ответить|проверить|готово)/.test(buttonLabel(el)));
+        if (btn) clickHuman(btn);
+      }
+      report(applied > 0, { signs: applied, okPressed: pressed });
       return;
     }
 
