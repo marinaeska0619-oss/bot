@@ -1,4 +1,4 @@
-/* Сгенерировано 2026-12-08 — правьте src/ и запускайте npm run build */
+/* Сгенерировано 2026-12-09 — правьте src/ и запускайте npm run build */
 (function () {
 'use strict';
 /* ==== src/core/rational.js ==== */

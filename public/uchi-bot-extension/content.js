@@ -1,4 +1,4 @@
-/* Сгенерировано 2026-12-08 — правьте src/ и запускайте npm run build */
+/* Сгенерировано 2026-12-09 — правьте src/ и запускайте npm run build */
 /* Помощник Учи.ру — content script расширения */
 (function () {
 'use strict';
@@ -2162,6 +2162,15 @@ window.__SOLVER__ = {
     return;
   }
 
+  /** Версия сборки: видна в панели и первой строкой диагностики */
+  const BUILD_VERSION = (() => {
+    try {
+      return chrome.runtime.getManifest().version;
+    } catch {
+      return 'userscript';
+    }
+  })();
+
   const STORE_KEY = 'uchi-bot:v1';
   const LOG_MAX = 300;
 
@@ -2670,6 +2679,34 @@ window.__SOLVER__ = {
     scored.sort((a, b) => b.score - a.score);
     if (scored.length) return scored[0].core;
 
+    // универсальный проход: классы учи.ру могут быть случайными
+    // (styled-components), поэтому ищем ЛЮБОЙ блок со своим текстом
+    const generic = [];
+    for (const doc of documentRoots()) {
+      let all = [];
+      try {
+        all = [...doc.querySelectorAll('main *, section *, article *, div, p, span, label, td, li')];
+      } catch {
+        all = [];
+      }
+      for (const el of all) {
+        if (el.closest('.uchi-bot-panel')) continue;
+        if (el.children.length > 3) continue; // нужны «листовые» блоки
+        if (el.querySelector('input,textarea,[contenteditable="true"],button')) continue;
+        const own = ownTextLength(el);
+        if (own < 12) continue;
+        if (!isVisible(el)) continue;
+        const core = stripNumerals(textWithout(el, optionEls), optionTexts);
+        if (!looksLikeTask(core) || core.length > 300) continue;
+        const digits = (core.match(/\d/g) || []).length;
+        const q = /[?？]/.test(core) ? 3 : 0;
+        const tagBonus = /^(P|LABEL|TD|LI)$/.test(el.tagName) ? 2 : 0;
+        generic.push({ core, score: digits * 2 + q + tagBonus + Math.min(own, 120) / 40 - core.length / 80 });
+      }
+    }
+    generic.sort((a, b) => b.score - a.score);
+    if (generic.length) return generic[0].core;
+
     // последняя попытка: весь текст документа, где есть варианты/поля
     const hosts = [optionEls[0], inputEls[0]].filter(Boolean);
     for (const host of hosts) {
@@ -3165,6 +3202,7 @@ window.__SOLVER__ = {
     <div class="ubi-head">
       <span class="ubi-dot" id="ubi-dot"></span>
       <span class="ubi-title">Помощник Учи.ру</span>
+      <span class="ubi-badge" id="ubi-ver" title="Версия расширения">v—</span>
       <span class="ubi-badge" id="ubi-mode">пауза</span>
       <button class="ubi-icon" id="ubi-min" title="Свернуть">—</button>
     </div>
@@ -3222,7 +3260,7 @@ window.__SOLVER__ = {
 
   const $ = (id) => panel.querySelector('#' + id);
   const els = {
-    dot: $('ubi-dot'), mode: $('ubi-mode'), body: $('ubi-body'), min: $('ubi-min'),
+    dot: $('ubi-dot'), mode: $('ubi-mode'), body: $('ubi-body'), min: $('ubi-min'), ver: $('ubi-ver'),
     en: $('ubi-en'), dry: $('ubi-dry'), conf: $('ubi-conf'), int: $('ubi-int'), next: $('ubi-next'),
     task: $('ubi-task'), ans: $('ubi-ans'), meta: $('ubi-meta'),
     solve: $('ubi-solve'), answer: $('ubi-answer'), copy: $('ubi-copy'), rule: $('ubi-rule'),
@@ -3231,6 +3269,7 @@ window.__SOLVER__ = {
   };
 
   function syncPanel() {
+    if (els.ver) els.ver.textContent = 'v' + BUILD_VERSION;
     els.en.checked = cfg.enabled;
     els.dry.checked = cfg.dryRun;
     els.conf.value = cfg.minConfidence;
@@ -3361,6 +3400,7 @@ window.__SOLVER__ = {
     const card = findTaskCard(options, inputs);
 
     const lines = [];
+    lines.push(`ВЕРСИЯ РАСШИРЕНИЯ: ${BUILD_VERSION}`);
     lines.push('URL: ' + location.href.slice(0, 120));
     lines.push(`iframe: ${roots.length - 1}, shadow DOM: ${shadows.length}`);
     const framesSeen = frameTasks();
@@ -3385,6 +3425,18 @@ window.__SOLVER__ = {
     lines.push(`ВАРИАНТЫ (${options.length}): ` + (options.map((o) => textOf(o)).join(' | ') || '—'));
     lines.push(`ПОЛЯ ВВОДА (${inputs.length}): ` + inputs.map((i) => i.tagName.toLowerCase()).join(', '));
     lines.push(`КНОПКА ОТВЕТА: ${submit ? textOf(submit) : '—'} | ДАЛЕЕ: ${next ? textOf(next) : '—'}`);
+    lines.push('');
+    lines.push('ТЕКСТ ДОКУМЕНТОВ:');
+    for (let i = 0; i < roots.length && i < 4; i++) {
+      const d = roots[i];
+      let t = '';
+      try {
+        t = (d.body && (d.body.innerText || d.body.textContent) || '').replace(/\s+/g, ' ').trim();
+      } catch {
+        t = '(нет доступа)';
+      }
+      lines.push(` документ ${i}: ` + JSON.stringify(t.slice(0, 400)));
+    }
     lines.push('');
     lines.push('КАНДИДАТЫ В ТЕКСТ ЗАДАНИЯ:');
     for (const c of cands) lines.push(` ${c.ok ? '✓' : '✗'} ${JSON.stringify(c.t)}`);

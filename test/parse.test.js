@@ -140,3 +140,28 @@ test('фреймовый модуль собран и подключён в ма
   }
   assert.ok(content.includes('uchi-bot:frame-peek'), 'content.js принимает снимки из фреймов');
 });
+
+test('случайные классы (styled-components): условие всё равно находится', () => {
+  const w = mount(`
+    <div class="sc-bXhGvQ hYjKzL">
+      <div class="sc-qweRtY"><span>4</span></div>
+      <div class="sc-aLmnOp"><p class="sc-zzZzz">Найди значение выражения 96 : 8 - 4</p></div>
+      <div class="sc-optBox">
+        <div class="sc-opt">8</div>
+        <div class="sc-opt">7</div>
+      </div>
+    </div>`);
+  const task = bot(w).collectTaskText();
+  assert.match(task, /96 : 8 - 4/);
+  assert.notEqual(task.trim(), '4');
+  w.close();
+});
+
+test('версия расширения видна в диагностике', () => {
+  const w = mount(`<div class="task"><p>Сколько будет 3 · 4?</p><div class="row"><div>11</div><div>12</div></div></div>`);
+  const diag = bot(w).diagnostics();
+  assert.match(diag, /ВЕРСИЯ РАСШИРЕНИЯ:/);
+  assert.match(diag, /ТЕКСТ ДОКУМЕНТОВ:/);
+  assert.match(diag, /iframe: 0/);
+  w.close();
+});
